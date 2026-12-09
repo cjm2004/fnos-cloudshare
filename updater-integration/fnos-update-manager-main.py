@@ -1288,6 +1288,10 @@ def install_cloudshare_update(body):
     for url in (version["direct_url"], version["cloud_url"]):
         if url and str(url).startswith(("http://", "https://")):
             candidates.append(str(url))
+    # The public HTTPS file mirror is used when the NAS/backup hostnames are
+    # unreachable from the updater process (for example no IPv6 route).
+    if version["file_name"]:
+        candidates.append("https://fpk.cjm666.cc.cd/" + urllib.parse.quote(str(version["file_name"])))
     repo = str(software["github_repo"] or "").strip()
     if repo:
         try:
