@@ -1,0 +1,44 @@
+[
+  {
+    "stepTitle": "管理员账号",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_admin_username",
+        "label": "管理员用户名",
+        "initValue": "admin",
+        "rules": [
+          {
+            "pattern": "^[A-Za-z0-9_\\-\\u4e00-\\u9fa5]{2,24}$",
+            "message": "2-24 位中英文、数字、下划线或短横线"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "管理员密码",
+        "initValue": ""
+      },
+      {
+        "type": "tips",
+        "helpText": "建议设置至少 8 位密码。留空时，应用首次启动会在安装日志中生成一次性安装口令，打开网页后输入口令完成初始化。"
+      }
+    ]
+  },
+  {
+    "stepTitle": "站点信息",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_site_name",
+        "label": "站点名称",
+        "initValue": "云盘共享"
+      },
+      {
+        "type": "tips",
+        "helpText": "安装完成后从桌面打开「云盘共享」，在「网盘账号」里扫码登录夸克 / 百度，或添加 WebDAV；随后创建邀请码发给家人朋友。"
+      }
+    ]
+  }
+]

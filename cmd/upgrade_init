@@ -1,0 +1,23 @@
+#!/bin/bash
+# 云盘共享 · 升级前备份数据库
+set -u
+
+VAR_DIR="${TRIM_PKGVAR:-/var/apps/cloudshare/var}"
+BACKUP_DIR="${VAR_DIR}/backups"
+DB="${VAR_DIR}/cloudshare.db"
+mkdir -p "${BACKUP_DIR}" 2>/dev/null
+
+if [ -f "${DB}" ]; then
+    STAMP="$(date '+%Y%m%d-%H%M%S')"
+    if command -v sqlite3 >/dev/null 2>&1; then
+        sqlite3 "${DB}" ".backup '${BACKUP_DIR}/cloudshare-${STAMP}.db'" 2>/dev/null \
+            && echo "已备份数据库到 ${BACKUP_DIR}/cloudshare-${STAMP}.db" >> "${VAR_DIR}/logs/upgrade.log" 2>/dev/null
+    else
+        cp -f "${DB}" "${BACKUP_DIR}/cloudshare-${STAMP}.db" 2>/dev/null \
+            && echo "已复制数据库到 ${BACKUP_DIR}/cloudshare-${STAMP}.db" >> "${VAR_DIR}/logs/upgrade.log" 2>/dev/null
+    fi
+    # 只保留最近 5 份
+    ls -1t "${BACKUP_DIR}"/cloudshare-*.db 2>/dev/null | tail -n +6 | xargs -r rm -f
+fi
+
+exit 0

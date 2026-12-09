@@ -1,0 +1,1542 @@
+"""HTTP API and static file server for CloudShare."""
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Callable
+
+import db
+import services
+import updater
+import worker
+from config import cfg
+from httpclient import request as http_request
+from providers import PROVIDER_META, ProviderError, build
+from security import (hash_password, limiter, new_token, sealer, token_hash,
+                      verify_password)
+from util import (clamp_int, detect_provider, human_size, is_private_addr,
+                  parse_bytes, safe_relpath, safe_filename, within)
+from zipstream import ZipStream
+
+log = logging.getLogger("cloudshare.api")
+
+SESSION_COOKIE = "cs_session"
+SESSION_DAYS = 30
+API_VERSION = "1.2.1"
+
+
+class ApiError(Exception):
+    def __init__(self, message: str, status: int = 400, code: str = "error"):
+        self.status = status
+        self.code = code
+        super().__init__(message)
+
+
+class Streamed:
+    pass
+
+
+def _sendall(handler, data: bytes) -> None:
+    """Write a response body without relying on wfile's partial-send behavior."""
+    handler.connection.sendall(data)
+
+
+STREAMED = Streamed()
+ROUTES: list[tuple[str, re.Pattern, Callable, bool, bool]] = []
+_QR: dict[str, dict[str, Any]] = {}
+_QR_LOCK = __import__("threading").Lock()
+
+
+def route(method: str, pattern: str, auth: bool = True, admin: bool = False,
+          csrf: bool = True):
+    compiled = re.compile("^" + pattern + "$")
+
+    def deco(fn):
+        ROUTES.append((method.upper(), compiled, fn, auth, admin, csrf))
+        return fn
+    return deco
+
+
+def add_routes(prefix: str = "") -> None:
+    return None
+
+
+def parse_range(header: str, size: int) -> tuple[int, int] | None:
+    if not header or size <= 0:
+        return None
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
+    if not m:
+        return None
+    start_s, end_s = m.groups()
+    if not start_s and not end_s:
+        return None
+    if not start_s:
+        length = int(end_s)
+        start = max(0, size - length)
+        end = size - 1
+    else:
+        start = int(start_s)
+        end = int(end_s) if end_s else size - 1
+    if start >= size or start > end:
+        raise ApiError("请求范围无效", 416, "range")
+    return start, min(end, size - 1)
+
+
+class App:
+    def __init__(self, web_dir: Path):
+        self.web_dir = Path(web_dir).resolve()
+        # ThreadingHTTPServer handles every request in its own thread, while
+        # this App object is shared.  All request-scoped state lives in TLS.
+        self._local = threading.local()
+
+    @property
+    def user(self) -> dict[str, Any] | None:
+        return getattr(self._local, "user", None)
+
+    @user.setter
+    def user(self, value: dict[str, Any] | None) -> None:
+        self._local.user = value
+
+    @property
+    def session_token(self) -> str:
+        return getattr(self._local, "session_token", "")
+
+    @session_token.setter
+    def session_token(self, value: str) -> None:
+        self._local.session_token = value
+
+    @property
+    def request_ip(self) -> str:
+        return getattr(self._local, "request_ip", "")
+
+    @request_ip.setter
+    def request_ip(self, value: str) -> None:
+        self._local.request_ip = value
+
+    @property
+    def request_ua(self) -> str:
+        return getattr(self._local, "request_ua", "")
+
+    @request_ua.setter
+    def request_ua(self, value: str) -> None:
+        self._local.request_ua = value
+
+    @property
+    def extra_headers(self) -> list[tuple[str, str]]:
+        if not hasattr(self._local, "extra_headers"):
+            self._local.extra_headers = []
+        return self._local.extra_headers
+
+    @extra_headers.setter
+    def extra_headers(self, value: list[tuple[str, str]]) -> None:
+        self._local.extra_headers = value
+
+    # ------------------------------------------------------------------
+    # request dispatch
+    # ------------------------------------------------------------------
+    def handle(self, handler) -> None:
+        started = time.time()
+        self.extra_headers: list[tuple[str, str]] = []
+        parsed = urllib.parse.urlsplit(handler.path)
+        path = urllib.parse.unquote(parsed.path)
+        query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        self.request_ip = handler.client_address[0] if handler.client_address else ""
+        self.request_ua = handler.headers.get("User-Agent", "")[:300]
+        try:
+            if not path.startswith("/api/"):
+                self._static(handler, path, head=handler.command == "HEAD")
+                return
+            self.user = self._resolve_user(handler)
+            match = None
+            for method, pattern, fn, auth, admin, csrf in ROUTES:
+                if method != handler.command:
+                    continue
+                m = pattern.match(path)
+                if m:
+                    match = (fn, auth, admin, csrf, m.groups())
+                    break
+            if not match:
+                raise ApiError("接口不存在", 404, "not_found")
+            fn, auth, admin, csrf, groups = match
+            if auth and not self.user:
+                raise ApiError("请先登录", 401, "unauthorized")
+            if admin and (not self.user or self.user["role"] != "admin"):
+                raise ApiError("需要管理员权限", 403, "forbidden")
+            if handler.command in ("POST", "PUT", "PATCH", "DELETE") and csrf:
+                if handler.headers.get("X-Requested-With") != "CloudShare":
+                    raise ApiError("请求校验失败，请刷新页面重试", 403, "csrf")
+            body: dict[str, Any] = {}
+            if handler.command in ("POST", "PUT", "PATCH") and csrf:
+                body = self._read_json(handler)
+            ctx = {
+                "body": body,
+                "query": query,
+                "ip": self.request_ip,
+                "ua": self.request_ua,
+                "handler": handler,
+            }
+            result = fn(self, ctx, *groups)
+            if result is STREAMED:
+                return
+            self._json(handler, result if result is not None else {"ok": True})
+        except ApiError as exc:
+            self._json(handler, {"ok": False, "error": {"code": exc.code, "message": str(exc)}},
+                       status=exc.status)
+        except ProviderError as exc:
+            self._json(handler, {"ok": False, "error": {"code": exc.code, "message": str(exc)}},
+                       status=400)
+        except BrokenPipeError:
+            pass
+        except Exception as exc:
+            log.exception("request failed: %s", path)
+            self._json(handler, {"ok": False, "error": {"code": "internal",
+                                                       "message": f"服务器错误: {exc}"}},
+                       status=500)
+        finally:
+            if time.time() - started > 2:
+                log.info("%s %s %.1fs", handler.command, path, time.time() - started)
+
+    def _read_json(self, handler) -> dict[str, Any]:
+        length = int(handler.headers.get("Content-Length") or 0)
+        if length > 2 * 1024 * 1024:
+            raise ApiError("请求体过大", 413, "too_large")
+        raw = handler.rfile.read(length) if length else b""
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise ApiError("请求格式错误", 400, "bad_json")
+        if not isinstance(data, dict):
+            raise ApiError("请求格式错误", 400, "bad_json")
+        return data
+
+    def _json(self, handler, payload: Any, status: int = 200) -> None:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in getattr(self, "extra_headers", []):
+            handler.send_header(key, value)
+        handler.end_headers()
+        if handler.command != "HEAD":
+            try:
+                _sendall(handler, raw)
+            except BrokenPipeError:
+                pass
+
+    # ------------------------------------------------------------------
+    # auth helpers
+    # ------------------------------------------------------------------
+    def _cookies(self, handler) -> dict[str, str]:
+        raw = handler.headers.get("Cookie", "")
+        out = {}
+        for part in raw.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+
+    def _resolve_user(self, handler) -> dict[str, Any] | None:
+        token = self._cookies(handler).get(SESSION_COOKIE, "")
+        if not token or len(token) > 200:
+            return None
+        self.session_token = token
+        digest = token_hash(token)
+        now = int(time.time())
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT u.*, s.last_seen_at AS session_seen FROM sessions s "
+                "JOIN users u ON u.id=s.user_id "
+                "WHERE s.token_hash=? AND s.expires_at>? AND u.enabled=1",
+                (digest, now),
+            ).fetchone()
+            if not row:
+                return None
+            if now - int(row["session_seen"] or 0) > 300:
+                conn.execute("UPDATE sessions SET last_seen_at=? WHERE token_hash=?",
+                             (now, digest))
+        return dict(row)
+
+    def _new_session(self, user_id: int, ip: str, ua: str) -> str:
+        token = new_token(32)
+        now = int(time.time())
+        with db.db() as conn:
+            conn.execute("DELETE FROM sessions WHERE expires_at<?", (now,))
+            conn.execute(
+                "INSERT INTO sessions(token_hash,user_id,created_at,last_seen_at,expires_at,ip,ua) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (token_hash(token), user_id, now, now, now + SESSION_DAYS * 86400, ip[:64], ua[:200]),
+            )
+        self.session_token = token
+        return token
+
+    def _session_cookie(self, token: str, clear: bool = False) -> str:
+        if clear:
+            return f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        return (f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; "
+                f"Max-Age={SESSION_DAYS * 86400}")
+
+    def _require_admin(self) -> dict[str, Any]:
+        if not self.user or self.user["role"] != "admin":
+            raise ApiError("需要管理员权限", 403, "forbidden")
+        return self.user
+
+    # ------------------------------------------------------------------
+    # static files
+    # ------------------------------------------------------------------
+    def _static(self, handler, path: str, head: bool = False) -> None:
+        if path in ("/", "/index.html"):
+            target = self.web_dir / "index.html"
+        else:
+            rel = safe_relpath(path.lstrip("/"), "index.html")
+            target = (self.web_dir / rel).resolve()
+            if not within(self.web_dir, target) or not target.is_file():
+                if Path(path).suffix:
+                    handler.send_response(404)
+                    handler.send_header("Content-Length", "0")
+                    handler.end_headers()
+                    return
+                target = self.web_dir / "index.html"
+        if not target.is_file():
+            self._json(handler, {"ok": False, "error": {"message": "UI 未安装"}}, status=404)
+            return
+        mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        data = target.read_bytes()
+        handler.send_response(200)
+        handler.send_header("Content-Type", mime + ("; charset=utf-8" if mime.startswith("text/") or mime in ("application/javascript", "application/json") else ""))
+        handler.send_header("Content-Length", str(len(data)))
+        handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.end_headers()
+        if not head:
+            try:
+                _sendall(handler, data)
+            except BrokenPipeError:
+                pass
+
+    # ------------------------------------------------------------------
+    # public
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/site", auth=False, csrf=False)
+    def site(self, ctx):
+        settings = db.all_settings()
+        return {
+            "ok": True,
+            "data": {
+                "site_name": settings.get("site_name", "云盘共享"),
+                "announcement": settings.get("announcement", ""),
+                "register_mode": settings.get("register_mode", "invite"),
+                "needs_setup": not db.has_admin(),
+                "version": API_VERSION,
+                "providers": PROVIDER_META,
+                "register_open": settings.get("register_mode") == "open",
+            },
+        }
+
+    @route("POST", r"/api/auth/login", auth=False)
+    def login(self, ctx):
+        username = str(ctx["body"].get("username") or "").strip()
+        password = str(ctx["body"].get("password") or "")
+        if not username or not password:
+            raise ApiError("请输入用户名和密码", 400, "bad_credentials")
+        key = f"{ctx['ip']}|{username.lower()}"
+        wait = limiter.check(key)
+        if wait > 0:
+            raise ApiError(f"尝试次数过多，请 {int(wait) + 1} 秒后再试", 429, "rate_limited")
+        user = self._user_by_name(username)
+        if not user or not user["enabled"] or not verify_password(password, user["password_hash"]):
+            limiter.fail(key)
+            raise ApiError("用户名或密码错误", 401, "bad_credentials")
+        limiter.reset(key)
+        token = self._new_session(user["id"], ctx["ip"], ctx["ua"])
+        with db.db() as conn:
+            conn.execute("UPDATE users SET last_login_at=? WHERE id=?",
+                         (int(time.time()), user["id"]))
+        db.audit("auth.login", "", actor_id=user["id"], actor_name=user["username"], ip=ctx["ip"])
+        self.extra_headers.append(("Set-Cookie", self._session_cookie(token)))
+        return {"ok": True, "data": self._me_payload(dict(user))}
+
+    @route("POST", r"/api/auth/logout")
+    def logout(self, ctx):
+        with db.db() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(self.session_token),))
+        self.extra_headers.append(("Set-Cookie", self._session_cookie("", clear=True)))
+        return {"ok": True}
+
+    @route("GET", r"/api/auth/me")
+    def me(self, ctx):
+        return {"ok": True, "data": self._me_payload(self.user)}
+
+    @route("POST", r"/api/auth/password")
+    def change_password(self, ctx):
+        old = str(ctx["body"].get("old_password") or "")
+        new = str(ctx["body"].get("new_password") or "")
+        if not verify_password(old, self.user["password_hash"]):
+            raise ApiError("原密码不正确", 400, "bad_password")
+        _validate_password(new, self.user["role"] == "admin")
+        with db.db() as conn:
+            conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                         (hash_password(new), self.user["id"]))
+            conn.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?",
+                         (self.user["id"], token_hash(self.session_token)))
+        db.audit("auth.password", "", actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("POST", r"/api/auth/register", auth=False)
+    def register(self, ctx):
+        settings = db.all_settings()
+        mode = settings.get("register_mode", "invite")
+        if mode == "closed":
+            raise ApiError("本站暂未开放注册", 403, "register_closed")
+        body = ctx["body"]
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        invite_code = str(body.get("invite_code") or "").strip().upper()
+        _validate_username(username)
+        _validate_password(password, False)
+        preset: dict[str, Any] = {}
+        invite = None
+        if mode == "invite":
+            if not invite_code:
+                raise ApiError("请输入邀请码", 400, "invite_required")
+            invite = self._get_invite(invite_code)
+            if not invite:
+                raise ApiError("邀请码无效或已用完", 400, "invite_invalid")
+            preset = services.json_field(invite["config"], {})
+        elif mode == "open":
+            if invite_code:
+                invite = self._get_invite(invite_code)
+                if not invite:
+                    raise ApiError("邀请码无效或已用完", 400, "invite_invalid")
+                preset = services.json_field(invite["config"], {})
+        if self._user_by_name(username):
+            raise ApiError("用户名已被占用", 409, "username_taken")
+        defaults = {
+            "allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
+            "quota_bytes": int(settings.get("default_quota_bytes") or 0),
+            "quota_period": settings.get("default_quota_period", "month"),
+            "speed_kbps": int(settings.get("default_speed_kbps") or 0),
+            "max_tasks": int(settings.get("default_max_tasks") or 2),
+            "retention_days": int(settings.get("default_retention_days") or 7),
+        }
+        defaults.update({k: v for k, v in preset.items() if v is not None})
+        now = int(time.time())
+        try:
+            with db.db() as conn:
+                cur = conn.execute(
+                    "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
+                    "quota_bytes,quota_period,speed_kbps,max_tasks,retention_days,note) "
+                    "VALUES (?,?,'user',?,?,?,?,?,?,?,?)",
+                    (username, hash_password(password), now,
+                     json.dumps(defaults["allowed_providers"], ensure_ascii=False),
+                     int(defaults["quota_bytes"]), defaults["quota_period"],
+                     int(defaults["speed_kbps"]), int(defaults["max_tasks"]),
+                     int(defaults["retention_days"]), ""),
+                )
+                user_id = cur.lastrowid
+                if invite:
+                    conn.execute("UPDATE invites SET used=used+1 WHERE code=?", (invite["code"],))
+        except Exception as exc:
+            if "UNIQUE" in str(exc).upper():
+                raise ApiError("用户名已被占用", 409, "username_taken")
+            raise
+        user = self._user_by_id(user_id)
+        token = self._new_session(user_id, ctx["ip"], ctx["ua"])
+        self.extra_headers.append(("Set-Cookie", self._session_cookie(token)))
+        db.audit("auth.register", username, actor_id=user_id, actor_name=username, ip=ctx["ip"])
+        return {"ok": True, "data": self._me_payload(user)}
+
+    @route("GET", r"/api/setup/status", auth=False, csrf=False)
+    def setup_status(self, ctx):
+        return {"ok": True, "data": {
+            "needs_setup": not db.has_admin(),
+            "token_required": True,
+            "site_name": db.get_setting("site_name", "云盘共享"),
+        }}
+
+    @route("POST", r"/api/setup", auth=False)
+    def setup(self, ctx):
+        if db.has_admin():
+            raise ApiError("系统已初始化", 400, "already_setup")
+        token = str(ctx["body"].get("token") or "")
+        if not hmac.compare_digest(token, cfg().setup_token()):
+            raise ApiError("安装口令不正确", 403, "bad_token")
+        username = str(ctx["body"].get("username") or "admin").strip()
+        password = str(ctx["body"].get("password") or "")
+        _validate_username(username)
+        _validate_password(password, True)
+        db.init(username, hash_password(password))
+        try:
+            cfg().setup_token_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        user = self._user_by_name(username)
+        token_value = self._new_session(user["id"], ctx["ip"], ctx["ua"])
+        self.extra_headers.append(("Set-Cookie", self._session_cookie(token_value)))
+        db.audit("setup", username, actor_id=user["id"], actor_name=username, ip=ctx["ip"])
+        return {"ok": True, "data": self._me_payload(user)}
+
+    # ------------------------------------------------------------------
+    # user endpoints
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/overview")
+    def overview(self, ctx):
+        user = self.user
+        tasks = db.tasks_for_user(user["id"], limit=6)
+        usage = services.usage_summary(user)
+        with db.db() as conn:
+            count_row = conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(total_bytes),0) AS b FROM tasks "
+                "WHERE user_id=? AND status='ready' AND (expires_at IS NULL OR expires_at>?)",
+                (user["id"], int(time.time())),
+            ).fetchone()
+        return {"ok": True, "data": {
+            "usage": usage,
+            "providers": services.available_providers(user),
+            "webdav_accounts": services.webdav_accounts_for(user),
+            "recent_tasks": [services.task_json(t) for t in tasks],
+            "ready_count": int(count_row["n"] or 0),
+            "ready_bytes": int(count_row["b"] or 0),
+            "announcement": db.get_setting("announcement", ""),
+        }}
+
+    @route("GET", r"/api/providers")
+    def providers(self, ctx):
+        return {"ok": True, "data": {
+            "providers": services.available_providers(self.user),
+            "meta": PROVIDER_META,
+            "webdav_accounts": services.webdav_accounts_for(self.user),
+        }}
+
+    @route("GET", r"/api/tasks")
+    def list_tasks(self, ctx):
+        status = ctx["query"].get("status", "")
+        limit = clamp_int(ctx["query"].get("limit"), 1, 200, 100)
+        offset = clamp_int(ctx["query"].get("offset"), 0, 1000000, 0)
+        tasks = db.tasks_for_user(self.user["id"], limit=limit, offset=offset)
+        if status:
+            tasks = [t for t in tasks if t["status"] == status]
+        return {"ok": True, "data": [services.task_json(t) for t in tasks]}
+
+    @route("GET", r"/api/tasks/([A-Za-z0-9]+)")
+    def task_detail(self, ctx, task_id):
+        task = self._owned_task(task_id)
+        return {"ok": True, "data": services.task_json(task, include_files=True)}
+
+    @route("POST", r"/api/tasks")
+    def create_task(self, ctx):
+        body = ctx["body"]
+        provider = str(body.get("provider") or "").strip().lower()
+        url = str(body.get("url") or "").strip()
+        if not provider:
+            provider = detect_provider(url) or ""
+        if provider not in ("quark", "baidu", "webdav", "pan123", "baidu_fnos"):
+            raise ApiError("请选择或粘贴受支持的分享链接", 400, "bad_provider")
+        if provider not in services.user_providers(self.user):
+            raise ApiError("你当前没有使用该网盘的权限", 403, "provider_forbidden")
+        # A Baidu share can be served either by a cookie account or by the
+        # fnOS linked account.  If only the linked account is configured,
+        # transparently use it for links pasted into the quick box.
+        if (provider == "baidu" and not db.first_account("baidu")
+                and "baidu_fnos" in services.user_providers(self.user)
+                and db.first_account("baidu_fnos")):
+            provider = "baidu_fnos"
+        active = self._active_task_count()
+        max_tasks = int(self.user["max_tasks"] or 0)
+        if max_tasks > 0 and active >= max_tasks:
+            raise ApiError(f"同时进行的任务不能超过 {max_tasks} 个", 429, "too_many_tasks")
+        usage = services.usage_summary(self.user)
+        if usage["quota_bytes"] > 0 and usage["used_bytes"] + usage["reserved_bytes"] >= usage["quota_bytes"]:
+            raise ApiError("下载配额已用完，请联系管理员或等待配额重置", 403, "quota_exhausted")
+
+        account = None
+        account_id = None
+        passcode = str(body.get("passcode") or "")
+        title = str(body.get("title") or "").strip()[:100]
+        if provider == "webdav":
+            try:
+                account_id = int(body.get("account_id") or 0)
+            except (TypeError, ValueError):
+                account_id = 0
+            account = db.account_by_id(account_id)
+            if not account or account["type"] != "webdav" or not account["enabled"]:
+                raise ApiError("请选择可用的 WebDAV 账号", 400, "bad_account")
+            url = str(body.get("path") or body.get("url") or "").strip()
+            if not url:
+                raise ApiError("请选择 WebDAV 文件或目录", 400, "bad_path")
+        else:
+            account = db.first_account(provider)
+            if not account or not account["enabled"]:
+                raise ApiError("管理员尚未配置可用的网盘账号", 400, "no_account")
+            account_id = account["id"]
+            if not url:
+                raise ApiError("请粘贴分享链接", 400, "bad_url")
+
+        task_id = secrets.token_hex(6)
+        now = int(time.time())
+        storage = str(worker.storage_base() / "tasks" / task_id)
+        if not title:
+            title = (url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] or "新任务")[:100]
+        with db.db() as conn:
+            conn.execute(
+                "INSERT INTO tasks(id,user_id,account_id,provider,source,passcode,title,status,"
+                "storage_path,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'pending',?,?,?)",
+                (task_id, self.user["id"], account_id, provider, url[:2000], passcode[:64],
+                 title, storage, now, now),
+            )
+        worker.submit(task_id)
+        db.audit("task.create", f"{provider} {url.split('?', 1)[0][:200]}", actor_id=self.user["id"],
+                 actor_name=self.user["username"], ip=ctx["ip"])
+        return {"ok": True, "data": services.task_json(db.task_by_id(task_id) or {})}
+
+    @route("POST", r"/api/tasks/([A-Za-z0-9]+)/cancel")
+    def cancel_task(self, ctx, task_id):
+        task = self._owned_task(task_id)
+        if task["status"] not in ("pending", "resolving", "transferring", "downloading"):
+            raise ApiError("当前状态无法取消", 400, "bad_status")
+        db.update_task(task_id, status="canceled", message="已取消", speed_bps=0)
+        worker.cleanup_task(task_id)
+        with db.db() as conn:
+            conn.execute("DELETE FROM files WHERE task_id=?", (task_id,))
+        db.audit("task.cancel", task["title"], actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("DELETE", r"/api/tasks/([A-Za-z0-9]+)")
+    def delete_task(self, ctx, task_id):
+        task = self._owned_task(task_id)
+        if not bool(db.get_setting("allow_user_delete", True)):
+            raise ApiError("管理员已关闭删除功能", 403, "forbidden")
+        db.update_task(task_id, status="canceled", message="已删除", speed_bps=0)
+        worker.cleanup_task(task_id)
+        with db.db() as conn:
+            conn.execute("DELETE FROM files WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        db.audit("task.delete", task["title"], actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("GET", r"/api/webdav/browse")
+    def webdav_browse(self, ctx):
+        if "webdav" not in services.user_providers(self.user) and self.user["role"] != "admin":
+            raise ApiError("没有 WebDAV 权限", 403, "forbidden")
+        try:
+            account_id = int(ctx["query"].get("account_id") or 0)
+        except ValueError:
+            account_id = 0
+        account = db.account_by_id(account_id)
+        if not account or account["type"] != "webdav" or not account["enabled"]:
+            raise ApiError("WebDAV 账号不可用", 404, "not_found")
+        path = ctx["query"].get("path", "")
+        provider = build("webdav", services.decrypt_config(account))
+        entries = provider._list(safe_relpath(path, "") if path else "")
+        out = []
+        for entry in entries:
+            if entry["isdir"]:
+                continue
+            out.append({
+                "name": entry["name"], "path": entry["relpath"],
+                "size": entry["size"], "isdir": entry["isdir"],
+                "mime": entry.get("mime", ""),
+            })
+        dirs = [{"name": e["name"], "path": e["relpath"], "isdir": True}
+                for e in entries if e["isdir"]]
+        return {"ok": True, "data": {"path": path, "dirs": dirs, "files": out}}
+
+    @route("GET", r"/api/files/([A-Za-z0-9]+)/download")
+    def download_file(self, ctx, file_id):
+        row = db.file_by_id(file_id)
+        if not row:
+            raise ApiError("文件不存在", 404, "not_found")
+        task = db.task_by_id(row["task_id"])
+        if not task or task["status"] != "ready":
+            raise ApiError("文件尚未就绪或已过期", 404, "not_ready")
+        if task["user_id"] != self.user["id"] and self.user["role"] != "admin":
+            raise ApiError("无权访问该文件", 403, "forbidden")
+        root = Path(task["storage_path"]).resolve() if task["storage_path"] else worker.storage_base() / "tasks" / task["id"]
+        path = (root / row["relpath"]).resolve()
+        if not within(root, path) or not path.is_file():
+            raise ApiError("本地文件缺失，可能已被清理", 404, "missing")
+        self._send_file(ctx["handler"], task, row, path, self.user)
+        return STREAMED
+
+    @route("GET", r"/api/tasks/([A-Za-z0-9]+)/download")
+    def download_task(self, ctx, task_id):
+        """Single-file tasks download the original file; folders fall back to ZIP."""
+        task = self._owned_task(task_id)
+        if task["status"] != "ready":
+            raise ApiError("任务尚未就绪", 400, "not_ready")
+        rows = [r for r in db.files_for_task(task_id) if r["status"] == "done"]
+        if not rows:
+            raise ApiError("没有可下载的文件", 404, "empty")
+        if len(rows) == 1:
+            row = rows[0]
+            root = Path(task["storage_path"]).resolve() if task["storage_path"] else worker.storage_base() / "tasks" / task["id"]
+            path = (root / row["relpath"]).resolve()
+            if not within(root, path) or not path.is_file():
+                raise ApiError("本地文件缺失，可能已被清理", 404, "missing")
+            self._send_file(ctx["handler"], task, row, path, self.user)
+            return STREAMED
+        # Multiple files: use the existing streaming ZIP endpoint.
+        handler = ctx["handler"]
+        handler.send_response(302)
+        handler.send_header("Location", f"/api/tasks/{task_id}/zip")
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return STREAMED
+    
+    @route("GET", r"/api/tasks/([A-Za-z0-9]+)/zip")
+    def download_zip(self, ctx, task_id):
+        task = self._owned_task(task_id)
+        if task["status"] != "ready":
+            raise ApiError("任务尚未就绪", 400, "not_ready")
+        root = Path(task["storage_path"]).resolve()
+        rows = db.files_for_task(task_id)
+        files = [r for r in rows if r["status"] == "done"]
+        if not files:
+            raise ApiError("没有可打包的文件", 404, "empty")
+        total = sum(int(r["size"] or 0) for r in files)
+        archive = f"{safe_filename(task['title'])}.zip"
+        handler = ctx["handler"]
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/zip")
+        handler.send_header("Content-Disposition", _disposition(archive))
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.send_header("Transfer-Encoding", "chunked")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        handler.close_connection = True
+        if handler.command == "HEAD":
+            return STREAMED
+        kbps = services.effective_speed(self.user)
+        sent = 0
+        started = int(time.time())
+        try:
+            gen = ZipStream(
+                [{"relpath": r["relpath"], "name": r["relpath"].rsplit("/", 1)[-1]} for r in files],
+                root,
+            ).generate()
+            for chunk in gen:
+                if not chunk:
+                    continue
+                services.THROTTLE.wait(self.user["id"], kbps, len(chunk))
+                _sendall(handler, f"{len(chunk):X}\r\n".encode("ascii") + chunk + b"\r\n")
+                sent += len(chunk)
+            _sendall(handler, b"0\r\n\r\n")
+            handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            self._log_download(self.user, task, None, sent, ctx, started)
+        return STREAMED
+
+    @route("GET", r"/api/usage")
+    def usage_history(self, ctx):
+        days = clamp_int(ctx["query"].get("days"), 7, 60, 14)
+        return {"ok": True, "data": {
+            "series": db.daily_usage(days),
+            "summary": services.usage_summary(self.user),
+        }}
+
+    # ------------------------------------------------------------------
+    # admin: overview / accounts
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/admin/overview", admin=True)
+    def admin_overview(self, ctx):
+        with db.db() as conn:
+            users = conn.execute("SELECT COUNT(*) AS n, SUM(enabled) AS e FROM users").fetchone()
+            task_rows = conn.execute(
+                "SELECT status, COUNT(*) AS n, COALESCE(SUM(total_bytes),0) AS b "
+                "FROM tasks GROUP BY status"
+            ).fetchall()
+            recent = conn.execute(
+                "SELECT t.*, u.username FROM tasks t LEFT JOIN users u ON u.id=t.user_id "
+                "ORDER BY t.created_at DESC LIMIT 8"
+            ).fetchall()
+            top = conn.execute(
+                "SELECT u.username, u.id, COALESCE(SUM(l.bytes),0) AS bytes "
+                "FROM usage_ledger l JOIN users u ON u.id=l.user_id "
+                "GROUP BY l.user_id ORDER BY bytes DESC LIMIT 5"
+            ).fetchall()
+        try:
+            free = shutil.disk_usage(worker.storage_base()).free
+        except OSError:
+            free = 0
+        return {"ok": True, "data": {
+            "users": int(users["n"] or 0),
+            "users_enabled": int(users["e"] or 0),
+            "accounts": len(db.list_accounts()),
+            "accounts_ok": len([a for a in db.list_accounts() if a["status"] == "ok"]),
+            "tasks": [dict(r) for r in task_rows],
+            "storage_used": db.storage_used(),
+            "storage_free": free,
+            "today_bytes": self._today_bytes(),
+            "series": db.daily_usage(14),
+            "recent": [services.task_json(dict(r), admin=True) for r in recent],
+            "top_users": [dict(r) for r in top],
+        }}
+
+    @route("GET", r"/api/admin/accounts", admin=True)
+    def admin_accounts(self, ctx):
+        return {"ok": True, "data": [services.account_json(a) for a in db.list_accounts()]}
+
+    @route("POST", r"/api/admin/accounts", admin=True)
+    def admin_create_account(self, ctx):
+        body = ctx["body"]
+        account_type = str(body.get("type") or "").strip()
+        if account_type not in ("quark", "baidu", "webdav", "pan123", "baidu_fnos"):
+            raise ApiError("不支持的网盘类型", 400, "bad_type")
+        name = str(body.get("name") or "").strip()[:60] or PROVIDER_META[account_type]["label"]
+        config = self._account_config_from_body(account_type, body)
+        info = self._test_account(account_type, config)
+        now = int(time.time())
+        with db.db() as conn:
+            cur = conn.execute(
+                "INSERT INTO cloud_accounts(type,name,config,enabled,status,status_msg,details,"
+                "created_at,last_check_at) VALUES (?,?,?,1,'ok',?,?,?,?)",
+                (account_type, name, services.encrypt_config(config), "", 
+                 json.dumps({**info.get("detail", {}), "nickname": info.get("nickname", "")},
+                            ensure_ascii=False), now, now),
+            )
+            account_id = cur.lastrowid
+        db.audit("account.create", f"{account_type} {name}", actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": services.account_json(db.account_by_id(account_id))}
+
+    @route("PUT", r"/api/admin/accounts/(\d+)", admin=True)
+    def admin_update_account(self, ctx, account_id):
+        account = db.account_by_id(int(account_id))
+        if not account:
+            raise ApiError("账号不存在", 404, "not_found")
+        body = ctx["body"]
+        fields: dict[str, Any] = {}
+        if "name" in body:
+            name = str(body.get("name") or "").strip()[:60]
+            if name:
+                fields["name"] = name
+        if "enabled" in body:
+            fields["enabled"] = 1 if body.get("enabled") else 0
+        new_config = None
+        if any(k in body for k in ("cookie", "cookies", "url", "username", "password", "root")):
+            new_config = self._account_config_from_body(account["type"], body,
+                                                        existing=services.decrypt_config(account))
+            info = self._test_account(account["type"], new_config)
+            fields["config"] = services.encrypt_config(new_config)
+            fields["status"] = "ok"
+            fields["status_msg"] = ""
+            fields["details"] = json.dumps(
+                {**info.get("detail", {}), "nickname": info.get("nickname", "")},
+                ensure_ascii=False,
+            )
+            fields["last_check_at"] = int(time.time())
+        if not fields:
+            raise ApiError("没有需要更新的内容", 400, "empty")
+        sets = ", ".join(f"{k}=?" for k in fields)
+        with db.db() as conn:
+            conn.execute(f"UPDATE cloud_accounts SET {sets} WHERE id=?",
+                         list(fields.values()) + [account["id"]])
+        db.audit("account.update", account["name"], actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": services.account_json(db.account_by_id(account["id"]))}
+
+    @route("DELETE", r"/api/admin/accounts/(\d+)", admin=True)
+    def admin_delete_account(self, ctx, account_id):
+        account = db.account_by_id(int(account_id))
+        if not account:
+            raise ApiError("账号不存在", 404, "not_found")
+        with db.db() as conn:
+            active = conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE account_id=? AND status IN "
+                "('pending','resolving','transferring','downloading')", (account["id"],)
+            ).fetchone()[0]
+            if active:
+                raise ApiError("该账号还有进行中的任务，暂不能删除", 409, "busy")
+            conn.execute("DELETE FROM cloud_accounts WHERE id=?", (account["id"],))
+        db.audit("account.delete", account["name"], actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("POST", r"/api/admin/accounts/(\d+)/test", admin=True)
+    def admin_test_account(self, ctx, account_id):
+        account = db.account_by_id(int(account_id))
+        if not account:
+            raise ApiError("账号不存在", 404, "not_found")
+        try:
+            info = self._test_account(account["type"], services.decrypt_config(account))
+            status, message = "ok", ""
+        except ProviderError as exc:
+            info = {"nickname": "", "detail": {}, "capacity": None}
+            status, message = "error", str(exc)
+        with db.db() as conn:
+            conn.execute(
+                "UPDATE cloud_accounts SET status=?,status_msg=?,details=?,last_check_at=? WHERE id=?",
+                (status, message, json.dumps({**info.get("detail", {}),
+                                              "nickname": info.get("nickname", "")},
+                                             ensure_ascii=False),
+                 int(time.time()), account["id"]),
+            )
+        if status != "ok":
+            raise ApiError(message, 400, "test_failed")
+        return {"ok": True, "data": services.account_json(db.account_by_id(account["id"]))}
+
+    @route("POST", r"/api/admin/accounts/qr/start", admin=True)
+    def admin_qr_start(self, ctx):
+        account_type = str(ctx["body"].get("type") or "")
+        if account_type not in ("quark", "baidu"):
+            raise ApiError("该类型不支持扫码", 400, "bad_type")
+        if account_type == "quark":
+            from providers.quark import QuarkProvider
+            info = QuarkProvider.qr_start()
+            payload = {"sid": "", "type": account_type, "qr_url": info["url"]}
+            state = {"token": info["token"]}
+        else:
+            from providers.baidu import BaiduProvider
+            info = BaiduProvider.qr_start()
+            payload = {"sid": "", "type": account_type, "image_url": info["image_url"]}
+            try:
+                image = http_request(info["image_url"], headers={"Referer": "https://pan.baidu.com/"},
+                                     timeout=20).body
+            except Exception:
+                image = b""
+            state = {"sign": info["sign"], "gid": info.get("gid", ""), "image": image}
+        sid = secrets.token_urlsafe(12)
+        state.update({"type": account_type, "created": time.time(),
+                      "name": str(ctx["body"].get("name") or "").strip()[:60]})
+        with _QR_LOCK:
+            _QR[sid] = state
+            self._qr_gc()
+        payload["sid"] = sid
+        if account_type == "baidu":
+            payload["image_url"] = f"/api/admin/accounts/qr/{sid}/image"
+        return {"ok": True, "data": payload}
+
+    @route("GET", r"/api/admin/accounts/qr/([A-Za-z0-9_-]+)/image", admin=True)
+    def admin_qr_image(self, ctx, sid):
+        state = _QR.get(sid)
+        if not state or state["type"] != "baidu":
+            raise ApiError("二维码已失效", 404, "expired")
+        image = state.get("image") or b""
+        if not image:
+            raise ApiError("二维码图片获取失败，请重新生成", 502, "qr_image")
+        handler = ctx["handler"]
+        handler.send_response(200)
+        handler.send_header("Content-Type", "image/png")
+        handler.send_header("Content-Length", str(len(image)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        _sendall(handler, image)
+        return STREAMED
+
+    @route("GET", r"/api/admin/accounts/qr/([A-Za-z0-9_-]+)", admin=True)
+    def admin_qr_poll(self, ctx, sid):
+        state = _QR.get(sid)
+        if not state:
+            raise ApiError("二维码已失效，请刷新", 404, "expired")
+        if time.time() - state["created"] > 300:
+            _QR.pop(sid, None)
+            raise ApiError("二维码已过期，请刷新", 410, "expired")
+        if state.get("status") == "ok" and state.get("account_id"):
+            return {"ok": True, "data": {
+                "status": "ok",
+                "account": services.account_json(db.account_by_id(state["account_id"])),
+            }}
+        if state.get("polling"):
+            return {"ok": True, "data": {"status": "waiting", "message": "处理中…"}}
+        state["polling"] = True
+        try:
+            if state["type"] == "quark":
+                from providers.quark import QuarkProvider
+                result = QuarkProvider.qr_poll(state["token"])
+            else:
+                from providers.baidu import BaiduProvider
+                result = BaiduProvider.qr_poll(state["sign"], state.get("gid", ""))
+            if result.get("status") != "ok":
+                return {"ok": True, "data": {"status": result.get("status", "waiting"),
+                                             "message": result.get("message", "")}}
+            cookies = result.get("cookies") or {}
+            if state["type"] == "quark":
+                from util import cookie_header
+                config = {"cookie": cookie_header(cookies)}
+            else:
+                config = {"cookies": cookies}
+            try:
+                info = self._test_account(state["type"], config)
+            except Exception as exc:
+                state["status"] = "error"
+                state["message"] = str(exc)
+                return {"ok": True, "data": {"status": "error", "message": str(exc)}}
+            name = state.get("name") or info.get("nickname") or PROVIDER_META[state["type"]]["label"]
+            if state.get("account_id"):
+                account_id = state["account_id"]
+                with db.db() as conn:
+                    conn.execute(
+                        "UPDATE cloud_accounts SET config=?,status='ok',status_msg='',details=?,"
+                        "last_check_at=? WHERE id=?",
+                        (services.encrypt_config(config),
+                         json.dumps({**info.get("detail", {}), "nickname": name},
+                                    ensure_ascii=False),
+                         int(time.time()), account_id),
+                    )
+            else:
+                with db.db() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO cloud_accounts(type,name,config,enabled,status,status_msg,"
+                        "details,created_at,last_check_at) VALUES (?,?,?,1,'ok','',?,?,?)",
+                        (state["type"], name[:60], services.encrypt_config(config),
+                         json.dumps({**info.get("detail", {}), "nickname": name},
+                                    ensure_ascii=False),
+                         int(time.time()), int(time.time())),
+                    )
+                    account_id = cur.lastrowid
+            state["account_id"] = account_id
+            state["status"] = "ok"
+            db.audit("account.qr_login", state["type"], actor_id=self.user["id"],
+                     actor_name=self.user["username"])
+            return {"ok": True, "data": {"status": "ok",
+                                         "account": services.account_json(db.account_by_id(account_id))}}
+        finally:
+            state["polling"] = False
+
+    # ------------------------------------------------------------------
+    # admin: users / invites / settings / tasks / logs
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/admin/users", admin=True)
+    def admin_users(self, ctx):
+        with db.db() as conn:
+            rows = conn.execute("SELECT * FROM users ORDER BY id").fetchall()
+        out = []
+        for row in rows:
+            user = dict(row)
+            item = services.public_user(user)
+            item["usage"] = services.usage_summary(user)
+            with db.db() as conn:
+                item["task_count"] = conn.execute(
+                    "SELECT COUNT(*) FROM tasks WHERE user_id=?", (user["id"],)
+                ).fetchone()[0]
+            out.append(item)
+        return {"ok": True, "data": out}
+
+    @route("POST", r"/api/admin/users", admin=True)
+    def admin_create_user(self, ctx):
+        body = ctx["body"]
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        _validate_username(username)
+        _validate_password(password, bool(body.get("role") == "admin"))
+        if self._user_by_name(username):
+            raise ApiError("用户名已存在", 409, "username_taken")
+        values = self._user_fields(body)
+        with db.db() as conn:
+            cur = conn.execute(
+                "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
+                "quota_bytes,quota_period,speed_kbps,max_tasks,retention_days,note,enabled) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (username, hash_password(password), "admin" if body.get("role") == "admin" else "user",
+                 int(time.time()), json.dumps(values["allowed_providers"]),
+                 values["quota_bytes"], values["quota_period"], values["speed_kbps"],
+                 values["max_tasks"], values["retention_days"], values["note"],
+                 1 if body.get("enabled", True) else 0),
+            )
+            user_id = cur.lastrowid
+        db.audit("user.create", username, actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True, "data": services.public_user(self._user_by_id(user_id))}
+
+    @route("PUT", r"/api/admin/users/(\d+)", admin=True)
+    def admin_update_user(self, ctx, user_id):
+        user = self._user_by_id(int(user_id))
+        if not user:
+            raise ApiError("用户不存在", 404, "not_found")
+        body = ctx["body"]
+        fields = self._user_fields(body, existing=user)
+        if "enabled" in body:
+            enabled = bool(body.get("enabled"))
+            if user["id"] == self.user["id"] and not enabled:
+                raise ApiError("不能禁用自己", 400, "self")
+            fields["enabled"] = 1 if enabled else 0
+        if "role" in body:
+            role = "admin" if body.get("role") == "admin" else "user"
+            if user["id"] == self.user["id"] and role != "admin":
+                raise ApiError("不能取消自己的管理员权限", 400, "self")
+            fields["role"] = role
+        if "username" in body:
+            new_name = str(body.get("username") or "").strip()
+            _validate_username(new_name)
+            if new_name.lower() != user["username"].lower():
+                if self._user_by_name(new_name):
+                    raise ApiError("用户名已存在", 409, "username_taken")
+                fields["username"] = new_name
+        if body.get("password"):
+            _validate_password(str(body["password"]), (fields.get("role", user["role"]) == "admin"))
+            fields["password_hash"] = hash_password(str(body["password"]))
+        if "allowed_providers" in fields:
+            fields["allowed_providers"] = json.dumps(fields["allowed_providers"], ensure_ascii=False)
+        if not fields:
+            raise ApiError("没有需要更新的内容", 400, "empty")
+        sets = ", ".join(f"{k}=?" for k in fields)
+        with db.db() as conn:
+            conn.execute(f"UPDATE users SET {sets} WHERE id=?", list(fields.values()) + [user["id"]])
+            if fields.get("enabled") == 0:
+                conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        db.audit("user.update", user["username"], actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": services.public_user(self._user_by_id(user["id"]))}
+
+    @route("DELETE", r"/api/admin/users/(\d+)", admin=True)
+    def admin_delete_user(self, ctx, user_id):
+        user = self._user_by_id(int(user_id))
+        if not user:
+            raise ApiError("用户不存在", 404, "not_found")
+        if user["id"] == self.user["id"]:
+            raise ApiError("不能删除自己", 400, "self")
+        with db.db() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id=?", (user["id"],)).fetchone()[0]
+            if count:
+                conn.execute("UPDATE users SET enabled=0 WHERE id=?", (user["id"],))
+                conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+                db.audit("user.disable", user["username"], actor_id=self.user["id"],
+                         actor_name=self.user["username"])
+                return {"ok": True, "data": {"disabled": True,
+                                             "message": "该用户存在历史任务，已改为禁用"}}
+            conn.execute("DELETE FROM users WHERE id=?", (user["id"],))
+        db.audit("user.delete", user["username"], actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("GET", r"/api/admin/invites", admin=True)
+    def admin_invites(self, ctx):
+        with db.db() as conn:
+            rows = conn.execute("SELECT * FROM invites ORDER BY created_at DESC").fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["config"] = services.json_field(item["config"], {})
+            item["expired"] = bool(item["expires_at"] and item["expires_at"] < time.time())
+            out.append(item)
+        return {"ok": True, "data": out}
+
+    @route("POST", r"/api/admin/invites", admin=True)
+    def admin_create_invite(self, ctx):
+        body = ctx["body"]
+        code = str(body.get("code") or "").strip().upper()
+        if not code:
+            code = secrets.token_hex(4).upper()
+        if not re.fullmatch(r"[A-Z0-9]{4,20}", code):
+            raise ApiError("邀请码只能包含字母和数字（4-20 位）", 400, "bad_code")
+        max_uses = clamp_int(body.get("max_uses"), 1, 9999, 1)
+        hours = clamp_int(body.get("expires_hours"), 0, 8760, 0)
+        config = {}
+        for key in ("allowed_providers", "quota_bytes", "quota_period", "speed_kbps",
+                    "max_tasks", "retention_days"):
+            if key in body and body[key] not in (None, ""):
+                config[key] = body[key]
+        if "quota_bytes" in config:
+            config["quota_bytes"] = parse_bytes(config["quota_bytes"])
+        now = int(time.time())
+        try:
+            with db.db() as conn:
+                conn.execute(
+                    "INSERT INTO invites(code,created_by,max_uses,used,expires_at,enabled,config,created_at) "
+                    "VALUES (?,?,?,0,?,1,?,?)",
+                    (code, self.user["id"], max_uses,
+                     now + hours * 3600 if hours else None,
+                     json.dumps(config, ensure_ascii=False), now),
+                )
+        except Exception:
+            raise ApiError("邀请码已存在", 409, "exists")
+        db.audit("invite.create", code, actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True, "data": {"code": code, "max_uses": max_uses,
+                                     "expires_at": now + hours * 3600 if hours else None}}
+
+    @route("DELETE", r"/api/admin/invites/([A-Za-z0-9]+)", admin=True)
+    def admin_delete_invite(self, ctx, code):
+        with db.db() as conn:
+            conn.execute("DELETE FROM invites WHERE code=?", (code.upper(),))
+        db.audit("invite.delete", code, actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("GET", r"/api/admin/tasks", admin=True)
+    def admin_tasks(self, ctx):
+        status = ctx["query"].get("status", "")
+        query = ctx["query"].get("q", "").strip()
+        limit = clamp_int(ctx["query"].get("limit"), 1, 300, 100)
+        offset = clamp_int(ctx["query"].get("offset"), 0, 1000000, 0)
+        sql = ("SELECT t.*, u.username FROM tasks t LEFT JOIN users u ON u.id=t.user_id WHERE 1=1")
+        args: list[Any] = []
+        if status:
+            sql += " AND t.status=?"
+            args.append(status)
+        if query:
+            sql += " AND (t.title LIKE ? OR u.username LIKE ? OR t.source LIKE ?)"
+            args.extend([f"%{query}%"] * 3)
+        sql += " ORDER BY t.created_at DESC LIMIT ? OFFSET ?"
+        args.extend([limit, offset])
+        with db.db() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return {"ok": True, "data": [services.task_json(dict(r), admin=True) for r in rows]}
+
+    @route("POST", r"/api/admin/tasks/([A-Za-z0-9]+)/retry", admin=True)
+    def admin_retry_task(self, ctx, task_id):
+        task = db.task_by_id(task_id)
+        if not task:
+            raise ApiError("任务不存在", 404, "not_found")
+        if task["status"] in ("pending", "resolving", "transferring", "downloading", "ready"):
+            raise ApiError("任务仍在进行或已就绪", 400, "bad_status")
+        worker.cleanup_task(task_id)
+        with db.db() as conn:
+            conn.execute("DELETE FROM files WHERE task_id=?", (task_id,))
+        db.update_task(task_id, status="pending", error="", error_code="", message="重新排队",
+                       downloaded_bytes=0, total_bytes=0, file_count=0, speed_bps=0,
+                       ready_at=None, expires_at=None)
+        worker.submit(task_id)
+        db.audit("task.retry", task["title"], actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("DELETE", r"/api/admin/tasks/([A-Za-z0-9]+)", admin=True)
+    def admin_delete_task(self, ctx, task_id):
+        task = db.task_by_id(task_id)
+        if not task:
+            raise ApiError("任务不存在", 404, "not_found")
+        db.update_task(task_id, status="canceled", message="管理员删除", speed_bps=0)
+        worker.cleanup_task(task_id)
+        with db.db() as conn:
+            conn.execute("DELETE FROM files WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        db.audit("task.delete", task["title"], actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("GET", r"/api/admin/update", admin=True)
+    def admin_update_status(self, ctx):
+        return {"ok": True, "data": updater.status()}
+
+    @route("POST", r"/api/admin/update/install", admin=True)
+    def admin_update_install(self, ctx):
+        result = updater.install()
+        if not result.get("ok"):
+            raise ApiError(str(result.get("error") or "更新失败"), 502, "update_failed")
+        db.audit("update.install", f"安装 v{result.get('version', '')}",
+                 actor_id=self.user["id"], actor_name=self.user["username"], ip=ctx["ip"])
+        return {"ok": True, "data": result}
+
+    @route("GET", r"/api/admin/settings", admin=True)
+    def admin_settings(self, ctx):
+        return {"ok": True, "data": self._settings_payload()}
+
+    @route("PUT", r"/api/admin/settings", admin=True)
+    def admin_save_settings(self, ctx):
+        body = ctx["body"]
+        current = db.all_settings()
+        updates: dict[str, Any] = {}
+        string_fields = ("site_name", "announcement", "register_mode", "quota_period")
+        for key in ("site_name", "announcement"):
+            if key in body:
+                updates[key] = str(body[key])[:200]
+        if "register_mode" in body:
+            mode = str(body["register_mode"])
+            if mode not in ("closed", "invite", "open"):
+                raise ApiError("注册模式无效", 400, "bad_mode")
+            updates["register_mode"] = mode
+        for key in ("default_quota_bytes", "default_speed_kbps", "max_storage_bytes",
+                    "global_speed_kbps", "max_task_bytes"):
+            if key in body:
+                updates[key] = max(0, parse_bytes(body[key]))
+        for key in ("default_max_tasks", "default_retention_days", "worker_concurrency"):
+            if key in body:
+                updates[key] = clamp_int(body[key], 0, 3650, int(current.get(key, 0) or 0))
+        if "default_quota_period" in body:
+            period = str(body["default_quota_period"])
+            if period not in ("day", "month", "total"):
+                raise ApiError("配额周期无效", 400, "bad_period")
+            updates["default_quota_period"] = period
+        if "allow_user_delete" in body:
+            updates["allow_user_delete"] = bool(body["allow_user_delete"])
+        if "auto_update" in body:
+            updates["auto_update"] = bool(body["auto_update"])
+        if "storage_root" in body:
+            path = str(body["storage_root"] or "").strip()
+            if path:
+                p = Path(path)
+                if not p.is_absolute():
+                    raise ApiError("存储目录必须是绝对路径", 400, "bad_path")
+                try:
+                    p.mkdir(parents=True, exist_ok=True)
+                    probe = p / f".cs-write-{secrets.token_hex(4)}"
+                    probe.write_bytes(b"ok")
+                    probe.unlink()
+                except OSError as exc:
+                    raise ApiError(f"存储目录不可写: {exc}", 400, "bad_path")
+            updates["storage_root"] = path
+        for key, value in updates.items():
+            db.set_setting(key, value)
+        db.audit("settings.update", ",".join(updates.keys()), actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        note = ""
+        if "worker_concurrency" in updates:
+            note = "并发数修改将在应用重启后生效"
+        return {"ok": True, "data": {**self._settings_payload(), "note": note}}
+
+    @route("GET", r"/api/admin/logs", admin=True)
+    def admin_logs(self, ctx):
+        limit = clamp_int(ctx["query"].get("limit"), 1, 500, 200)
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_logs ORDER BY at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return {"ok": True, "data": [dict(r) for r in rows]}
+
+    @route("POST", r"/api/admin/maintenance/cleanup", admin=True)
+    def admin_cleanup(self, ctx):
+        now = int(time.time())
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE status='ready' AND expires_at IS NOT NULL AND expires_at<?",
+                (now,),
+            ).fetchall()
+        count = 0
+        for row in rows:
+            task = dict(row)
+            worker.cleanup_task(task["id"])
+            db.update_task(task["id"], status="expired", message="已过期清理")
+            count += 1
+        db.audit("maintenance.cleanup", f"{count} tasks", actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": {"cleaned": count}}
+
+    # ------------------------------------------------------------------
+    # internal helpers
+    # ------------------------------------------------------------------
+    def _me_payload(self, user: dict) -> dict[str, Any]:
+        settings = db.all_settings()
+        return {
+            "user": services.public_user(user),
+            "usage": services.usage_summary(user),
+            "is_admin": user["role"] == "admin",
+            "site_name": settings.get("site_name", "云盘共享"),
+            "announcement": settings.get("announcement", ""),
+            "providers": services.available_providers(user),
+            "provider_meta": PROVIDER_META,
+            "webdav_accounts": services.webdav_accounts_for(user),
+            "allow_user_delete": bool(settings.get("allow_user_delete", True)),
+        }
+
+    def _user_by_name(self, username: str) -> dict | None:
+        with db.db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        return dict(row) if row else None
+
+    def _user_by_id(self, user_id: int) -> dict | None:
+        with db.db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
+    def _active_task_count(self) -> int:
+        with db.db() as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE user_id=? AND status IN "
+                "('pending','resolving','transferring','downloading')",
+                (self.user["id"],),
+            ).fetchone()[0] or 0)
+
+    def _owned_task(self, task_id: str) -> dict:
+        task = db.task_by_id(task_id)
+        if not task or (task["user_id"] != self.user["id"] and self.user["role"] != "admin"):
+            raise ApiError("任务不存在", 404, "not_found")
+        return task
+
+    def _get_invite(self, code: str) -> dict | None:
+        now = int(time.time())
+        with db.db() as conn:
+            row = conn.execute("SELECT * FROM invites WHERE code=?", (code,)).fetchone()
+        if not row:
+            return None
+        invite = dict(row)
+        if not invite["enabled"] or invite["used"] >= invite["max_uses"]:
+            return None
+        if invite["expires_at"] and invite["expires_at"] < now:
+            return None
+        return invite
+
+    def _user_fields(self, body: dict, existing: dict | None = None) -> dict[str, Any]:
+        existing = existing or {}
+        allowed = body.get("allowed_providers", None)
+        if allowed is None:
+            allowed = services.json_field(existing.get("allowed_providers"), ["quark", "baidu", "webdav", "pan123", "baidu_fnos"])
+        allowed = [p for p in allowed if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
+        period = str(body.get("quota_period", existing.get("quota_period", "month")))
+        if period not in ("day", "month", "total"):
+            period = "month"
+        return {
+            "allowed_providers": allowed,
+            "quota_bytes": max(0, parse_bytes(body.get("quota_bytes", existing.get("quota_bytes", 0)))),
+            "quota_period": period,
+            "speed_kbps": clamp_int(body.get("speed_kbps", existing.get("speed_kbps", 0)),
+                                    0, 10_000_000, 0),
+            "max_tasks": clamp_int(body.get("max_tasks", existing.get("max_tasks", 2)), 0, 100, 2),
+            "retention_days": clamp_int(body.get("retention_days", existing.get("retention_days", 7)), 1, 3650, 7),
+            "note": str(body.get("note", existing.get("note", "")))[:200],
+        }
+
+    def _account_config_from_body(self, account_type: str, body: dict,
+                                  existing: dict | None = None) -> dict[str, Any]:
+        existing = existing or {}
+        if account_type == "baidu_fnos":
+            return {}
+        if account_type == "pan123":
+            username = str(body.get("username") or existing.get("username", "")).strip()
+            password = str(body.get("password") or existing.get("password", ""))
+            if not username or (not password and not existing.get("password")):
+                raise ApiError("请填写 123 云盘账号和密码", 400, "bad_config")
+            return {"username": username,
+                    "password": password or str(existing.get("password") or "")}
+        if account_type == "webdav":
+            config = {
+                "url": str(body.get("url") or existing.get("url", "")).strip().rstrip("/"),
+                "username": str(body.get("username") or existing.get("username", "")),
+                "password": str(body.get("password") or existing.get("password", "")),
+                "root": str(body.get("root") if body.get("root") is not None else existing.get("root", "")),
+            }
+            if not config["url"]:
+                raise ApiError("请填写 WebDAV 地址", 400, "bad_config")
+            return config
+        raw = body.get("cookies", body.get("cookie", None))
+        if raw is None:
+            raw = existing.get("cookie") or existing.get("cookies") or ""
+        if isinstance(raw, dict):
+            cookie_value: Any = raw
+        else:
+            text = str(raw or "").strip()
+            if not text:
+                raise ApiError("请粘贴 Cookie 或使用扫码登录", 400, "bad_config")
+            cookie_value = text
+        if account_type == "quark":
+            return {"cookie": cookie_value}
+        return {"cookies": cookie_value}
+
+    def _test_account(self, account_type: str, config: dict[str, Any]) -> dict[str, Any]:
+        provider = build(account_type, config)
+        return provider.test()
+
+    def _today_bytes(self) -> int:
+        start = db.period_start("day")
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(bytes),0) FROM usage_ledger WHERE created_at>=?", (start,)
+            ).fetchone()
+        return int(row[0] or 0)
+
+    def _settings_payload(self) -> dict[str, Any]:
+        settings = db.all_settings()
+        try:
+            free = shutil.disk_usage(worker.storage_base()).free
+        except OSError:
+            free = 0
+        settings["storage_free"] = free
+        settings["storage_effective"] = str(worker.storage_base())
+        settings["version"] = API_VERSION
+        return settings
+
+    def _qr_gc(self) -> None:
+        now = time.time()
+        for key in [k for k, v in _QR.items() if now - v.get("created", 0) > 600]:
+            _QR.pop(key, None)
+
+    def _send_file(self, handler, task: dict, row: dict, path: Path, user: dict) -> None:
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        status = 200
+        range_header = handler.headers.get("Range", "")
+        if range_header:
+            parsed = parse_range(range_header, size)
+            if parsed:
+                start, end = parsed
+                status = 206
+        length = max(0, end - start + 1)
+        handler.send_response(status)
+        handler.send_header("Content-Type", row["mime"] or "application/octet-stream")
+        handler.send_header("Content-Length", str(length))
+        handler.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        handler.send_header("Content-Disposition", _disposition(row["relpath"].rsplit("/", 1)[-1]))
+        handler.send_header("Cache-Control", "private, no-store")
+        handler.send_header("X-Content-Type-Options", "nosniff")
+        handler.end_headers()
+        if handler.command == "HEAD":
+            return
+        kbps = services.effective_speed(user)
+        sent = 0
+        started = int(time.time())
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    services.THROTTLE.wait(user["id"], kbps, len(chunk))
+                    _sendall(handler, chunk)
+                    sent += len(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            log.warning("download aborted sent=%s length=%s: %s", sent, length, exc)
+        except Exception:
+            log.exception("download failed sent=%s length=%s", sent, length)
+            raise
+        finally:
+            self._log_download(user, task, row, sent, {"ip": self.request_ip,
+                                                       "ua": self.request_ua}, started)
+
+    def _log_download(self, user: dict, task: dict, row: dict | None, sent: int,
+                      ctx: dict, started: int) -> None:
+        try:
+            now = int(time.time())
+            duration = max(1, now - int(started))
+            with db.db() as conn:
+                conn.execute(
+                    "INSERT INTO download_logs(user_id,task_id,file_id,bytes,ip,ua,created_at,completed,"
+                    "duration_ms,speed_bps) VALUES (?,?,?,?,?,?,?,1,?,?)",
+                    (user["id"], task["id"], row["id"] if row else "",
+                     int(sent), ctx.get("ip", "")[:64], ctx.get("ua", "")[:200],
+                     now, duration * 1000, int(sent / duration)),
+                )
+        except Exception:
+            pass
+
+    def dispatch_ok(self, handler, data: Any) -> None:
+        self._json(handler, {"ok": True, "data": data})
+
+
+def _disposition(name: str) -> str:
+    ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", name) or "download"
+    return (f"attachment; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{urllib.parse.quote(name)}")
+
+
+def _validate_username(username: str) -> None:
+    if not re.fullmatch(r"[\w\u4e00-\u9fa5-]{2,24}", username or "", re.UNICODE):
+        raise ApiError("用户名需为 2-24 位中英文、数字、下划线或短横线", 400, "bad_username")
+
+
+def _validate_password(password: str, admin: bool) -> None:
+    lower = 8 if admin else 6
+    if len(password or "") < lower:
+        raise ApiError(f"密码至少 {lower} 位", 400, "weak_password")
+    if len(password) > 128:
+        raise ApiError("密码过长", 400, "bad_password")
+
+
+def login_required_placeholder() -> None:
+    return None

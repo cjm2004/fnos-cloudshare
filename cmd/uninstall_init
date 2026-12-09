@@ -1,0 +1,7 @@
+#!/bin/bash
+# 云盘共享 · 卸载前：默认保留用户数据，方便重装恢复
+set -u
+if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+    printf '%s cloudshare: 正在卸载，应用数据目录默认保留\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "${TRIM_TEMP_LOGFILE}"
+fi
+exit 0

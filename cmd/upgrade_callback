@@ -1,0 +1,27 @@
+#!/bin/bash
+# 云盘共享 · 升级完成
+set -u
+
+VAR_DIR="${TRIM_PKGVAR:-/var/apps/cloudshare/var}"
+ETC_DIR="${TRIM_PKGETC:-/var/apps/cloudshare/etc}"
+APP_USER="${TRIM_USERNAME:-cloudshare}"
+APP_GROUP="${TRIM_GROUPNAME:-${APP_USER}}"
+mkdir -p "${VAR_DIR}/logs" "${VAR_DIR}/storage" "${ETC_DIR}" 2>/dev/null
+
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ]; then
+    chown -R "${APP_USER}:${APP_GROUP}" "${VAR_DIR}" "${ETC_DIR}" 2>/dev/null
+fi
+
+# Refresh read-only access to the official Baidu Netdisk app's OAuth DB.
+if [ "$(id -u)" = "0" ] && command -v setfacl >/dev/null 2>&1; then
+    BAIDU_BASE="/usr/local/apps/@appdata/baidu.netdisk"
+    if [ -f "${BAIDU_BASE}/db/main.db" ]; then
+        setfacl -m "u:${APP_USER}:x" /usr/local/apps/@appdata "${BAIDU_BASE}" 2>/dev/null || true
+        setfacl -m "u:${APP_USER}:rx" "${BAIDU_BASE}/db" 2>/dev/null || true
+        setfacl -m "u:${APP_USER}:r" "${BAIDU_BASE}/db/main.db" "${BAIDU_BASE}/db/main.db-wal" "${BAIDU_BASE}/db/main.db-shm" 2>/dev/null || true
+        setfacl -d -m "u:${APP_USER}:r" "${BAIDU_BASE}/db" 2>/dev/null || true
+    fi
+fi
+
+printf '%s 升级完成，数据库结构会在下次启动时自动迁移\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "${VAR_DIR}/logs/upgrade.log" 2>/dev/null
+exit 0

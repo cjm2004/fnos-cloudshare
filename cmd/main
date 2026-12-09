@@ -1,0 +1,185 @@
+#!/bin/bash
+# 云盘共享 · 生命周期脚本（start / stop / status + 内部守护 __guardian）
+set -u
+
+APP_NAME="cloudshare"
+APP_DIR="${TRIM_APPDEST:-/var/apps/cloudshare/target}"
+VAR_DIR="${TRIM_PKGVAR:-/var/apps/cloudshare/var}"
+ETC_DIR="${TRIM_PKGETC:-/var/apps/cloudshare/etc}"
+PORT="${TRIM_SERVICE_PORT:-19021}"
+PID_FILE="${VAR_DIR}/server.pid"
+LOG_DIR="${VAR_DIR}/logs"
+LOG_FILE="${LOG_DIR}/service.log"
+RUN_USER="${TRIM_USERNAME:-}"
+
+mkdir -p "${LOG_DIR}" "${VAR_DIR}/storage" "${ETC_DIR}" 2>/dev/null
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${LOG_FILE}" 2>/dev/null
+}
+
+fail() {
+    log "ERROR: $1"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s cloudshare: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${TRIM_TEMP_LOGFILE}"
+    fi
+    echo "$1" >&2
+    exit 1
+}
+
+resolve_python() {
+    local candidate
+    for candidate in /var/apps/python312/target/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+        if [ -x "${candidate}" ]; then
+            printf '%s' "${candidate}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+is_running() {
+    local pid
+    if [ ! -f "${PID_FILE}" ]; then
+        return 1
+    fi
+    pid="$(head -n 1 "${PID_FILE}" 2>/dev/null | tr -d '[:space:]')"
+    if [ -z "${pid}" ]; then
+        rm -f "${PID_FILE}"
+        return 1
+    fi
+    if kill -0 "${pid}" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "${PID_FILE}"
+    return 1
+}
+
+prepare_dirs() {
+    mkdir -p "${LOG_DIR}" "${VAR_DIR}/storage" "${ETC_DIR}" "${VAR_DIR}/backups" 2>/dev/null
+    if [ "$(id -u)" = "0" ] && [ -n "${RUN_USER}" ]; then
+        chown -R "${RUN_USER}:${TRIM_GROUPNAME:-${RUN_USER}}" "${VAR_DIR}" "${ETC_DIR}" 2>/dev/null
+    fi
+}
+
+run_guardian() {
+    local child_pid=""
+    local fails=0
+    local window_start=0
+    local python
+    python="$(resolve_python)" || exit 1
+
+    term_handler() {
+        log "guardian: 收到停止信号，结束服务进程 ${child_pid}"
+        if [ -n "${child_pid}" ] && kill -0 "${child_pid}" 2>/dev/null; then
+            kill -TERM "${child_pid}" 2>/dev/null
+            local i=0
+            while kill -0 "${child_pid}" 2>/dev/null && [ "${i}" -lt 10 ]; do
+                sleep 1
+                i=$((i + 1))
+            done
+            kill -KILL "${child_pid}" 2>/dev/null
+        fi
+        rm -f "${PID_FILE}"
+        exit 0
+    }
+    trap term_handler TERM INT
+
+    log "guardian: 启动，数据目录 ${VAR_DIR}，端口 ${PORT}"
+    local cmd="${python} ${APP_DIR}/server/main.py --data ${VAR_DIR} --etc ${ETC_DIR} --web ${APP_DIR}/ui --port ${PORT}"
+
+    while true; do
+        local now
+        now=$(date +%s)
+        if [ $((now - window_start)) -ge 60 ]; then
+            window_start=${now}
+            fails=0
+        fi
+        if [ "${fails}" -ge 3 ]; then
+            log "guardian: 60 秒内已重启 3 次，暂停 30 秒"
+            sleep 30
+            window_start=0
+            fails=0
+            continue
+        fi
+
+        log "guardian: 启动服务（第 $((fails + 1)) 次）"
+        if [ "$(id -u)" = "0" ] && [ -n "${RUN_USER}" ] && [ "${RUN_USER}" != "root" ]; then
+            su -s /bin/bash "${RUN_USER}" -c "${cmd}" >> "${LOG_FILE}" 2>&1 &
+        else
+            eval "${cmd}" >> "${LOG_FILE}" 2>&1 &
+        fi
+        child_pid=$!
+        wait "${child_pid}"
+        local rc=$?
+        log "guardian: 服务退出 rc=${rc}"
+        fails=$((fails + 1))
+        sleep 2
+    done
+}
+
+case "${1:-}" in
+start)
+    prepare_dirs
+    if is_running; then
+        log "start: 已在运行"
+        exit 0
+    fi
+    pkill -f "cloudshare/server/main.py" 2>/dev/null
+    log "start: 拉起守护进程"
+    setsid bash "$0" __guardian >> "${LOG_FILE}" 2>&1 &
+    echo $! > "${PID_FILE}"
+    i=0
+    while [ "${i}" -lt 12 ]; do
+        sleep 1
+        i=$((i + 1))
+        if command -v curl >/dev/null 2>&1; then
+            if curl -fsS -m 1 "http://127.0.0.1:${PORT}/api/site" >/dev/null 2>&1; then
+                exit 0
+            fi
+        elif ! is_running; then
+            break
+        else
+            exit 0
+        fi
+    done
+    fail "服务启动失败或端口 ${PORT} 无响应，请查看日志 ${LOG_FILE}"
+    ;;
+stop)
+    if ! is_running; then
+        rm -f "${PID_FILE}"
+        exit 0
+    fi
+    pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+    log "stop: 停止守护进程 ${pid}"
+    # guardian is a session leader; signal its process group so the python
+    # child (started through su) cannot survive as an orphan.
+    kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null
+    i=0
+    while kill -0 -- "-${pid}" 2>/dev/null && [ "${i}" -lt 15 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+    if kill -0 "${pid}" 2>/dev/null; then
+        log "stop: 强制结束"
+        kill -KILL -- "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null
+    fi
+    pkill -f "cloudshare/server/main.py" 2>/dev/null
+    rm -f "${PID_FILE}"
+    exit 0
+    ;;
+status)
+    if is_running; then
+        exit 0
+    fi
+    exit 3
+    ;;
+__guardian)
+    prepare_dirs
+    run_guardian
+    ;;
+*)
+    echo "usage: $0 {start|stop|status}" >&2
+    exit 1
+    ;;
+esac

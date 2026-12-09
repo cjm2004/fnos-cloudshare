@@ -1,0 +1,37 @@
+#!/bin/bash
+# 云盘共享 · 安装前检查
+set -u
+
+log() {
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s cloudshare: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${TRIM_TEMP_LOGFILE}"
+    fi
+}
+
+resolve_python() {
+    local candidate
+    for candidate in /var/apps/python312/target/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+        if [ -x "${candidate}" ]; then
+            printf '%s' "${candidate}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+log "开始安装"
+
+if ! python="$(resolve_python)"; then
+    log "错误：未找到 Python 3 解释器"
+    echo "未找到 Python 3 解释器，无法运行云盘共享" >&2
+    exit 1
+fi
+
+if ! "${python}" -c 'import sqlite3, ssl, hashlib; assert hasattr(hashlib, "scrypt")' >/dev/null 2>&1; then
+    log "错误：Python 版本过低（需要 3.6+ 且包含 sqlite3/ssl/scrypt）"
+    echo "Python 版本过低，需要 3.6+ 且包含 sqlite3/ssl/scrypt" >&2
+    exit 1
+fi
+
+log "Python 检查通过：${python}"
+exit 0
