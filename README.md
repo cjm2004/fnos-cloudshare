@@ -77,14 +77,14 @@ NAS 下载到本地 storage/tasks/<task>（断点续传、进度、失败重试�
 
 ### 方式一：应用中心手动安装
 
-1. 在 fnOS 应用中心 → 手动安装，选择 `cloudshare-1.2.1.fpk`。
+1. 在 fnOS 应用中心 → 手动安装，选择 `cloudshare-1.2.2.fpk`。
 2. 安装向导里设置管理员用户名、密码（建议至少 8 位）和站点名称。
 3. 安装完成后从桌面图标打开「云盘共享」。
 
 ### 方式二：命令行
 
 ```bash
-sudo appcenter-cli install-fpk cloudshare-1.2.1.fpk
+sudo appcenter-cli install-fpk cloudshare-1.2.2.fpk
 sudo appcenter-cli start cloudshare
 ```
 
