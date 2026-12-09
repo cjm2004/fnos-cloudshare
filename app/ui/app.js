@@ -1034,6 +1034,12 @@ async function submitTask() {
     body.url = root.querySelector('#share-url')?.value.trim() || '';
     body.passcode = root.querySelector('#share-passcode')?.value.trim() || '';
     if (!body.url) { toast('请粘贴分享链接', 'error'); return; }
+    const active = state.me?.providers || [];
+    let detected = /(?:123pan\.com|123pan\.cn|123684\.com|123865\.com|share\.123pan\.cn)/i.test(body.url) ? 'pan123'
+      : /pan\.baidu\.com|yun\.baidu\.com/i.test(body.url) ? 'baidu'
+      : /(?:pan|drive)\.quark\.cn/i.test(body.url) ? 'quark' : '';
+    if (detected === 'baidu' && p === 'baidu_fnos') detected = 'baidu_fnos';
+    if (detected && active.includes(detected)) body.provider = detected;
   }
   btn.dataset.loading = 'true';
   try {

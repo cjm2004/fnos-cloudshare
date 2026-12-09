@@ -32,7 +32,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.2.1"
+API_VERSION = "1.2.2"
 
 
 class ApiError(Exception):
@@ -545,6 +545,12 @@ class App:
             provider = detect_provider(url) or ""
         if provider not in ("quark", "baidu", "webdav", "pan123", "baidu_fnos"):
             raise ApiError("请选择或粘贴受支持的分享链接", 400, "bad_provider")
+        # A pasted link is more reliable than a previously selected provider
+        # tab.  This also handles the new random-prefix 123Pan share URLs.
+        detected = detect_provider(url)
+        if detected and detected in ("quark", "baidu", "pan123"):
+            if not (detected == "baidu" and provider == "baidu_fnos"):
+                provider = detected
         if provider not in services.user_providers(self.user):
             raise ApiError("你当前没有使用该网盘的权限", 403, "provider_forbidden")
         # A Baidu share can be served either by a cookie account or by the

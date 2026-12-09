@@ -29,8 +29,9 @@ LOGIN_URL = "https://login.123pan.com/api/user/sign_in"
 API_BASE = "https://yun.123pan.com"
 SIGN_TABLE = b"adefghlmyijnopkqrstubcvwsz"
 SHARE_RE = re.compile(
-    r"(?:(?:123pan\.com|123684\.com|123865\.com)/s/"
-    r"|share\.123pan\.cn/123pan/)([A-Za-z0-9-]+)"
+    r"(?:(?:123pan\.com|123pan\.cn|123684\.com|123865\.com)/s/"
+    r"|(?:[A-Za-z0-9-]+\.)?share\.123pan\.cn/123pan/"
+    r"|123pan\.cn/123pan/)([A-Za-z0-9_-]+)"
 )
 PWD_RE = re.compile(r"[?&#]pwd=([A-Za-z0-9]{4,12})")
 
@@ -201,8 +202,11 @@ class Pan123Provider(Provider):
                 progress=None) -> Prepared:
         share_key, url_pwd = parse_123_share(source)
         if not share_key:
-            raise ProviderError("无法识别 123 云盘分享链接，请粘贴 https://www.123pan.com/s/... 格式",
-                                "bad_source")
+            raise ProviderError(
+                "无法识别 123 云盘分享链接。支持 "
+                "https://www.123pan.com/s/...、https://www.123865.com/s/... "
+                "以及 https://随机数字.share.123pan.cn/123pan/... 格式",
+                "bad_source")
         pwd = passcode or url_pwd
         self._tick(progress, "正在读取 123 云盘分享…")
         files: list[RemoteFile] = []
