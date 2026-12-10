@@ -1,6 +1,7 @@
 """HTTP API and static file server for CloudShare."""
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import logging
@@ -37,7 +38,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.7.0"
+API_VERSION = "1.7.1"
 
 
 class ApiError(Exception):
@@ -1711,6 +1712,12 @@ class App:
         try:
             if channel == "manual":
                 order["message"] = payments.manual_instructions(settings.get("pay_manual_note", ""))
+                qrs = []
+                for kind in ("wechat", "alipay"):
+                    if str(settings.get(f"pay_qr_{kind}") or ""):
+                        qrs.append({"kind": kind, "url": f"/api/pay-qr/{kind}",
+                                    "label": "微信收款码" if kind == "wechat" else "支付宝收款码"})
+                order["qrs"] = qrs
             elif channel == "alipay":
                 mode = str(settings.get("pay_alipay_mode") or "page")
                 order["pay_url"] = payments.alipay_pay_url(
@@ -1801,6 +1808,66 @@ class App:
         handler.send_header("Location", "/#/plans?paid=1")
         handler.send_header("Content-Length", "0")
         handler.end_headers()
+        return STREAMED
+
+    @route("POST", r"/api/admin/pay-qr", admin=True)
+    def admin_pay_qr_upload(self, ctx):
+        body = ctx["body"]
+        kind = str(body.get("kind") or "").strip()
+        if kind not in ("wechat", "alipay"):
+            raise ApiError("不支持的收款码类型", 400, "bad_kind")
+        raw = str(body.get("data") or "")
+        if not raw.startswith("data:image/"):
+            raise ApiError("请上传图片文件", 400, "bad_image")
+        try:
+            head, payload = raw.split(",", 1)
+            mime = head[5:].split(";")[0].lower()
+            data = base64.b64decode(payload, validate=True)
+        except Exception:
+            raise ApiError("图片解析失败", 400, "bad_image")
+        if mime not in ("image/png", "image/jpeg", "image/webp"):
+            raise ApiError("只支持 PNG / JPEG / WebP", 400, "bad_image")
+        if len(data) > 3 * 1024 * 1024:
+            raise ApiError("图片不能超过 3 MB", 400, "too_large")
+        if not (data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8")
+                or data.startswith(b"RIFF")):
+            raise ApiError("图片内容不合法", 400, "bad_image")
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[mime]
+        folder = Path(cfg().data_dir) / "payqr"
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"{kind}-{secrets.token_hex(6)}.{ext}"
+        target = folder / name
+        target.write_bytes(data)
+        os.chmod(target, 0o644)
+        old = str(db.get_setting(f"pay_qr_{kind}", "") or "")
+        db.set_setting(f"pay_qr_{kind}", name)
+        if old and old != name:
+            (folder / old).unlink(missing_ok=True)
+        db.audit("payqr.upload", kind, actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": {"kind": kind, "url": f"/api/pay-qr/{kind}"}}
+
+    @route("DELETE", r"/api/admin/pay-qr/(wechat|alipay)", admin=True)
+    def admin_pay_qr_delete(self, ctx, kind):
+        old = str(db.get_setting(f"pay_qr_{kind}", "") or "")
+        db.set_setting(f"pay_qr_{kind}", "")
+        if old:
+            (Path(cfg().data_dir) / "payqr" / old).unlink(missing_ok=True)
+        return {"ok": True}
+
+    @route("GET", r"/api/pay-qr/(wechat|alipay)")
+    def pay_qr(self, ctx, kind):
+        path = self._pay_qr_path(kind)
+        data = path.read_bytes()
+        ctype = "image/png" if data.startswith(b"\x89PNG") else \
+            "image/jpeg" if data.startswith(b"\xff\xd8") else "image/webp"
+        handler = ctx["handler"]
+        handler.send_response(200)
+        handler.send_header("Content-Type", ctype)
+        handler.send_header("Content-Length", str(len(data)))
+        handler.send_header("Cache-Control", "private, max-age=300")
+        handler.end_headers()
+        handler.wfile.write(data)
         return STREAMED
 
     @route("GET", r"/api/admin/plans", admin=True)
@@ -2083,6 +2150,15 @@ class App:
             ).fetchone()
         return int(row[0] or 0)
 
+    def _pay_qr_path(self, kind: str) -> Path:
+        name = str(db.get_setting(f"pay_qr_{kind}", "") or "")
+        if not name or "/" in name or ".." in name:
+            raise ApiError("未配置收款二维码", 404, "no_qr")
+        path = Path(cfg().data_dir) / "payqr" / name
+        if not path.is_file():
+            raise ApiError("收款二维码文件缺失", 404, "no_qr")
+        return path
+
     def _enforce_ip_limit(self, ctx, scope: str, setting: str, label: str) -> None:
         settings = db.all_settings()
         limit = int(settings.get(setting) or 0)
@@ -2107,6 +2183,8 @@ class App:
             value = str(settings.get(key) or "")
             settings[f"{key}_set"] = bool(value)
             settings[key] = "****set" if value else ""
+        for kind in ("wechat", "alipay"):
+            settings[f"pay_qr_{kind}_set"] = bool(settings.get(f"pay_qr_{kind}"))
         public_key = str(settings.get("pay_alipay_public_key") or "")
         settings["pay_alipay_public_key_set"] = bool(public_key)
         if public_key:

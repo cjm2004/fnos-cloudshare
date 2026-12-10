@@ -1909,9 +1909,21 @@ async function renderAdminPayments() {
           <div class="hint">支付宝/微信的异步通知必须能被公网访问；留空则使用访问域名。</div></div>
         <div class="notice info">${icon('info')}<div>在线支付需要真实商户资质；没有时用「手动支付」，管理员在订单里确认到账即可。</div></div>
       </div></div>
-      <div class="card"><div class="card-head"><div class="section-title">${icon('user')}手动支付</div></div><div class="card-body stack" style="gap:14px">
-        <div class="switch-row"><div><div class="sr-title">启用手动支付</div><div class="sr-desc">用户下单后显示说明，管理员确认到账后开通。</div></div><label class="switch"><input type="checkbox" data-set="pay_manual_enabled" data-kind="check" ${s.pay_manual_enabled !== false ? 'checked' : ''}></label></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('user')}手动支付 / 收款码</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">启用手动支付</div><div class="sr-desc">用户下单后看到收款码和订单号，转账后由管理员在「订单」里确认到账。</div></div><label class="switch"><input type="checkbox" data-set="pay_manual_enabled" data-kind="check" ${s.pay_manual_enabled !== false ? 'checked' : ''}></label></div>
         <div class="field"><label>付款说明</label><textarea class="textarea" data-set="pay_manual_note" style="min-height:70px">${esc(s.pay_manual_note || '')}</textarea></div>
+        ${[['wechat', '微信收款码'], ['alipay', '支付宝收款码']].map(([kind, label]) => `<div class="field">
+          <label>${label}</label>
+          <div class="qr-manage">
+            ${s['pay_qr_' + kind + '_set'] ? `<img class="qr-thumb" src="/api/pay-qr/${kind}?t=${Date.now()}" alt="${label}">` : `<div class="qr-thumb empty">${icon('creditCard')}<span>未上传</span></div>`}
+            <div class="stack" style="gap:6px">
+              <input type="file" accept="image/png,image/jpeg,image/webp" id="qr-file-${kind}" style="display:none">
+              <button class="btn btn-sm" data-qr-upload="${kind}">${icon('plus')}${s['pay_qr_' + kind + '_set'] ? '更换' : '上传'}</button>
+              ${s['pay_qr_' + kind + '_set'] ? `<button class="btn btn-sm btn-ghost" data-qr-delete="${kind}">${icon('trash')}删除</button>` : ''}
+              <div class="hint">PNG/JPEG/WebP，≤ 3 MB</div>
+            </div>
+          </div>
+        </div>`).join('')}
       </div></div>
       <div class="card"><div class="card-head"><div class="section-title">${icon('wallet')}支付宝</div></div><div class="card-body stack" style="gap:14px">
         <div class="switch-row"><div><div class="sr-title">启用支付宝</div><div class="sr-desc">RSA2 签名，异步通知验签。</div></div><label class="switch"><input type="checkbox" data-set="pay_alipay_enabled" data-kind="check" ${s.pay_alipay_enabled ? 'checked' : ''}></label></div>
@@ -1927,6 +1939,27 @@ async function renderAdminPayments() {
         <div class="field"><label>APIv2 密钥</label><input class="input" type="password" data-set="pay_wxpay_api_key" data-kind="trim" placeholder="${s.pay_wxpay_api_key_set ? '已配置，留空保持不变' : '32 位密钥'}"></div>
       </div></div>
     </div>`;
+  ['wechat', 'alipay'].forEach((kind) => {
+    const input = document.getElementById('qr-file-' + kind);
+    if (!input) return;
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      if (file.size > 3 * 1024 * 1024) { toast('图片不能超过 3 MB', 'error'); return; }
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      try {
+        await api('/api/admin/pay-qr', { method: 'POST', body: { kind, data } });
+        toast('收款码已保存', 'success');
+        renderAdminPayments();
+      } catch (err) { toast(err.message, 'error'); }
+      finally { input.value = ''; }
+    });
+  });
 }
 
 /* ---------------- 邮箱登录 ---------------- */
@@ -2141,6 +2174,21 @@ document.addEventListener('click', async (e) => {
       if (box) box.textContent = '发送失败：' + err.message;
       toast(err.message, 'error');
     } finally { smtpTest.dataset.loading = 'false'; }
+    return;
+  }
+  const qrUpload = e.target.closest('[data-qr-upload]');
+  if (qrUpload) {
+    e.preventDefault();
+    const input = $('#qr-file-' + qrUpload.dataset.qrUpload);
+    if (input) input.click();
+    return;
+  }
+  const qrDelete = e.target.closest('[data-qr-delete]');
+  if (qrDelete) {
+    const ok = await confirmAction('删除收款码', '删除后用户将看不到该收款码。');
+    if (!ok) return;
+    try { await api(`/api/admin/pay-qr/${qrDelete.dataset.qrDelete}`, { method: 'DELETE' }); toast('已删除', 'success'); renderAdminPayments(); }
+    catch (err) { toast(err.message, 'error'); }
     return;
   }
   const grantAct = e.target.closest('[data-grant-activate]');
@@ -2407,13 +2455,24 @@ function openBuyModal(planId) {
 }
 
 function openManualPay(order) {
+  const qrs = order.qrs || [];
   openModal({
-    title: '等待确认', sub: `订单 ${order.order_no}`, body: `<div class="stack" style="gap:12px">
+    title: '扫码付款', sub: `订单 ${order.order_no}`,
+    body: `<div class="stack" style="gap:14px">
       <div class="row-between"><span>套餐</span><b>${esc(order.plan_name)}</b></div>
-      <div class="row-between"><span>金额</span><b class="mono">¥${esc(order.amount)}</b></div>
-      <div class="notice info">${icon('info')}<div>${esc(order.message || '请联系管理员确认付款后开通。')}</div></div>
-      <div class="tiny muted">管理员确认后套餐会自动开通，本页可稍后刷新查看。</div>
-    </div>`, foot: `<button class="btn btn-ghost" data-modal-close>关闭</button><a class="btn btn-primary" href="#/plans">刷新套餐</a>` });
+      <div class="row-between"><span>金额</span><b class="mono" style="font-size:18px">¥${esc(order.amount)}</b></div>
+      <div class="field"><label>订单号</label>
+        <div class="row" style="gap:8px"><input class="input mono" readonly value="${esc(order.order_no)}" id="pay-order-no" style="flex:1">
+        <button class="btn" data-copy="${esc(order.order_no)}">复制</button></div>
+        <div class="hint">付款时把订单号写在备注里，或截图发给管理员。</div></div>
+      ${qrs.length ? `<div class="pay-qr-grid">${qrs.map((q) => `<div class="pay-qr-box">
+          <img src="${esc(q.url)}" alt="${esc(q.label)}">
+          <div class="tiny muted">${esc(q.label)}</div></div>`).join('')}</div>` : ''}
+      <div class="notice info">${icon('info')}<div>${esc(order.message || '扫码付款后联系管理员确认。')}</div></div>
+      <div class="tiny muted">管理员确认到账后套餐自动开通；可稍后在「套餐」页刷新查看。</div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>稍后付款</button><a class="btn btn-primary" href="#/plans">刷新套餐</a>`,
+  });
 }
 
 function openPayQr(order) {
