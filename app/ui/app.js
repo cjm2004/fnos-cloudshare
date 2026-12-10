@@ -1891,6 +1891,20 @@ document.addEventListener('click', async (e) => {
   if (taskCancel) { e.preventDefault(); cancelTask(taskCancel.dataset.taskCancel); return; }
   const taskDelete = e.target.closest('[data-task-delete]');
   if (taskDelete) { e.preventDefault(); deleteTask(taskDelete.dataset.taskDelete); return; }
+  const taskRetry = e.target.closest('[data-task-retry]');
+  if (taskRetry) {
+    try { await api(`/api/admin/tasks/${taskRetry.dataset.taskRetry}/retry`, { method: 'POST' }); toast('已重新排队', 'success'); renderAdminTasks(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const taskAdminDelete = e.target.closest('[data-task-admin-delete]');
+  if (taskAdminDelete) {
+    const ok = await confirmAction('删除任务', '将清理本地缓存并删除任务记录。确定继续？');
+    if (!ok) return;
+    try { await api(`/api/admin/tasks/${taskAdminDelete.dataset.taskAdminDelete}`, { method: 'DELETE' }); toast('已删除', 'success'); renderAdminTasks(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   const taskOpen = e.target.closest('[data-task-open]');
   if (taskOpen) {
     const interactive = e.target.closest('a,button');
@@ -1927,20 +1941,6 @@ document.addEventListener('click', async (e) => {
   if (copyBtn) { copyText(copyBtn.dataset.copy); return; }
   const adminStatus = e.target.closest('[data-admin-status]');
   if (adminStatus) { state.adminTaskFilter = adminStatus.dataset.adminStatus; renderAdminTasks(); return; }
-  const taskRetry = e.target.closest('[data-task-retry]');
-  if (taskRetry) {
-    try { await api(`/api/admin/tasks/${taskRetry.dataset.taskRetry}/retry`, { method: 'POST' }); toast('已重新排队', 'success'); renderAdminTasks(); }
-    catch (err) { toast(err.message, 'error'); }
-    return;
-  }
-  const taskAdminDelete = e.target.closest('[data-task-admin-delete]');
-  if (taskAdminDelete) {
-    const ok = await confirmAction('删除任务', '将清理本地缓存并删除任务记录。确定继续？');
-    if (!ok) return;
-    try { await api(`/api/admin/tasks/${taskAdminDelete.dataset.taskAdminDelete}`, { method: 'DELETE' }); toast('已删除', 'success'); renderAdminTasks(); }
-    catch (err) { toast(err.message, 'error'); }
-    return;
-  }
 });
 
 document.addEventListener('keydown', (e) => {
