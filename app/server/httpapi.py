@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 import db
+import mailer
 import payments
 import plans
+import ratelimit
 import services
 import updater
 import worker
@@ -34,7 +36,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.4.0"
+API_VERSION = "1.5.0"
 
 
 class ApiError(Exception):
@@ -184,6 +186,8 @@ class App:
                 "body": body,
                 "query": query,
                 "ip": self.request_ip,
+                "ip_key": ratelimit.public_ip(self.request_ip,
+                                              handler.headers.get("X-Forwarded-For", "")),
                 "ua": self.request_ua,
                 "handler": handler,
             }
@@ -345,6 +349,7 @@ class App:
                 "version": API_VERSION,
                 "providers": PROVIDER_META,
                 "register_open": settings.get("register_mode") == "open",
+                "email_login_enabled": bool(settings.get("email_login_enabled")),
             },
         }
 
@@ -370,6 +375,167 @@ class App:
         db.audit("auth.login", "", actor_id=user["id"], actor_name=user["username"], ip=ctx["ip"])
         self.extra_headers.append(("Set-Cookie", self._session_cookie(token)))
         return {"ok": True, "data": self._me_payload(dict(user))}
+
+    @route("GET", r"/api/auth/email/config", auth=False)
+    def email_config(self, ctx):
+        settings = db.all_settings()
+        return {"ok": True, "data": {
+            "enabled": bool(settings.get("email_login_enabled")),
+            "interval": int(settings.get("email_send_interval") or 60),
+            "use_default_whitelist": bool(settings.get("email_use_default_whitelist", True)),
+            "domains": mailer.allowed_domains(settings)[:40],
+        }}
+
+    @route("POST", r"/api/auth/email/code", auth=False)
+    def email_code(self, ctx):
+        settings = db.all_settings()
+        if not settings.get("email_login_enabled"):
+            raise ApiError("本站未开启邮箱验证登录", 403, "email_disabled")
+        addr = mailer.normalize(ctx["body"].get("email"))
+        if not mailer.valid_email(addr):
+            raise ApiError("邮箱格式不正确", 400, "bad_email")
+        if not mailer.domain_allowed(settings, addr):
+            raise ApiError("该邮箱后缀不在允许名单内", 400, "domain_blocked")
+        ip_key = ctx.get("ip_key") or ctx.get("ip") or "unknown"
+        window = max(1, int(settings.get("limit_window_minutes") or 60)) * 60
+        ip_limit = int(settings.get("limit_ip_emails") or 0)
+        if ip_limit > 0 and ratelimit.count("email-ip", ip_key, window) >= ip_limit:
+            raise ApiError("该网络获取验证码过于频繁，请稍后再试", 429, "ip_limited")
+        interval = max(30, int(settings.get("email_send_interval") or 60))
+        wait = ratelimit.block("email-interval", addr, interval)
+        if wait > 0:
+            raise ApiError(f"请 {wait} 秒后再获取验证码", 429, "email_cooldown")
+        hour_limit = int(settings.get("email_hour_limit") or 0)
+        if hour_limit > 0 and ratelimit.count("email-hour", addr, 3600) >= hour_limit:
+            raise ApiError("该邮箱今日获取次数过多，请稍后再试", 429, "email_limited")
+        code = mailer.issue_code(addr, ctx.get("ip") or "", "login",
+                                 int(settings.get("email_code_ttl") or 300))
+        site = str(settings.get("site_name") or "云盘共享")
+        ttl_min = max(1, int(settings.get("email_code_ttl") or 300) // 60)
+        try:
+            mailer.send_mail(settings, addr, f"{site} 登录验证码",
+                             mailer.code_body(site, code, ttl_min))
+        except mailer.MailError as exc:
+            raise ApiError(f"发送失败：{exc}", 502, "mail_failed")
+        ratelimit.record("email-interval", addr)
+        ratelimit.record("email-hour", addr)
+        ratelimit.record("email-ip", ip_key)
+        db.audit("auth.email_code", addr, ip=ctx.get("ip") or "")
+        return {"ok": True, "data": {"sent": True, "interval": interval,
+                                     "expires_in": int(settings.get("email_code_ttl") or 300)}}
+
+    @route("POST", r"/api/auth/email/login", auth=False)
+    def email_login(self, ctx):
+        settings = db.all_settings()
+        if not settings.get("email_login_enabled"):
+            raise ApiError("本站未开启邮箱验证登录", 403, "email_disabled")
+        addr = mailer.normalize(ctx["body"].get("email"))
+        code = str(ctx["body"].get("code") or "").strip()
+        if not mailer.valid_email(addr):
+            raise ApiError("邮箱格式不正确", 400, "bad_email")
+        key = f"{ctx['ip']}|{addr}"
+        wait = limiter.check(key)
+        if wait > 0:
+            raise ApiError(f"尝试次数过多，请 {int(wait) + 1} 秒后再试", 429, "rate_limited")
+        with db.db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email=? COLLATE NOCASE",
+                               (addr,)).fetchone()
+        user = dict(row) if row else None
+        if user and not user["enabled"]:
+            raise ApiError("该账号已被禁用", 403, "user_disabled")
+        # Validate registration requirements *before* consuming the code so a
+        # missing invite does not burn a one-time code.
+        invite = None
+        if not user:
+            mode = settings.get("register_mode", "invite")
+            if mode == "closed":
+                raise ApiError("本站未开放注册，请联系管理员", 403, "register_closed")
+            if mode == "invite":
+                invite_code = str(ctx["body"].get("invite_code") or "").strip().upper()
+                if not invite_code:
+                    raise ApiError("请输入邀请码", 400, "invite_required")
+                invite = self._get_invite(invite_code)
+                if not invite:
+                    raise ApiError("邀请码无效或已用完", 400, "invite_invalid")
+        ok, message = mailer.verify_code(addr, code, "login")
+        if not ok:
+            limiter.fail(key)
+            raise ApiError(message or "验证码不正确", 401, "bad_code")
+        limiter.reset(key)
+        if not user:
+            preset = services.json_field(invite["config"], {}) if invite else {}
+            defaults = {
+                "allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
+                "quota_bytes": int(settings.get("default_quota_bytes") or 0),
+                "quota_period": settings.get("default_quota_period", "month"),
+                "speed_kbps": int(settings.get("default_speed_kbps") or 0),
+                "max_tasks": int(settings.get("default_max_tasks") or 2),
+                "retention_days": int(settings.get("default_retention_days") or 7),
+            }
+            defaults.update({k: v for k, v in preset.items() if v is not None})
+            username = self._unique_username(addr.split("@", 1)[0])
+            now = int(time.time())
+            try:
+                with db.db() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO users(username,password_hash,role,created_at,email,"
+                        "allowed_providers,quota_bytes,quota_period,speed_kbps,max_tasks,"
+                        "retention_days,note) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?)",
+                        (username, hash_password(secrets.token_urlsafe(24)), now, addr,
+                         json.dumps(defaults["allowed_providers"], ensure_ascii=False),
+                         int(defaults["quota_bytes"]), defaults["quota_period"],
+                         int(defaults["speed_kbps"]), int(defaults["max_tasks"]),
+                         int(defaults["retention_days"]), ""))
+                    user_id = cur.lastrowid
+                    if invite:
+                        conn.execute("UPDATE invites SET used=used+1 WHERE code=?",
+                                     (invite["code"],))
+            except Exception as exc:
+                if "UNIQUE" in str(exc).upper():
+                    raise ApiError("该邮箱已被注册", 409, "email_taken")
+                raise
+            user = self._user_by_id(user_id)
+            db.audit("auth.register", f"email {addr}", actor_id=user_id,
+                     actor_name=username, ip=ctx["ip"])
+        token = self._new_session(user["id"], ctx["ip"], ctx["ua"])
+        with db.db() as conn:
+            conn.execute("UPDATE users SET last_login_at=? WHERE id=?",
+                         (int(time.time()), user["id"]))
+        db.audit("auth.login", "email", actor_id=user["id"], actor_name=user["username"],
+                 ip=ctx["ip"])
+        self.extra_headers.append(("Set-Cookie", self._session_cookie(token)))
+        return {"ok": True, "data": self._me_payload(dict(user))}
+
+    def _unique_username(self, base: str) -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9_.-]", "", str(base or ""))[:24] or "user"
+        if len(cleaned) < 3:
+            cleaned = f"user{cleaned}"
+        candidate = cleaned
+        with db.db() as conn:
+            for _ in range(50):
+                row = conn.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE",
+                                   (candidate,)).fetchone()
+                if not row:
+                    return candidate
+                candidate = f"{cleaned}{secrets.randbelow(9000) + 1000}"
+        return f"{cleaned}{secrets.token_hex(3)}"
+
+    @route("POST", r"/api/admin/email/test", admin=True)
+    def admin_email_test(self, ctx):
+        settings = db.all_settings()
+        addr = mailer.normalize(ctx["body"].get("to"))
+        if not mailer.valid_email(addr):
+            raise ApiError("收件邮箱格式不正确", 400, "bad_email")
+        try:
+            body = ("这是一封来自云盘共享的测试邮件。\n\n"
+                    "如果你收到它，说明 SMTP 配置可用。\n")
+            mailer.send_mail(settings, addr,
+                             f"{settings.get('site_name') or '云盘共享'} 测试邮件", body)
+        except mailer.MailError as exc:
+            raise ApiError(str(exc), 502, "mail_failed")
+        db.audit("email.test", addr, actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": {"sent": True}}
 
     @route("POST", r"/api/auth/logout")
     def logout(self, ctx):
@@ -595,6 +761,9 @@ class App:
             if not url:
                 raise ApiError("请粘贴分享链接", 400, "bad_url")
 
+        # Count only submissions that pass validation, so rejected attempts do
+        # not burn the caller's per-IP quota.
+        self._enforce_ip_limit(ctx, "submit", "limit_ip_submits", "提交任务")
         task_id = secrets.token_hex(6)
         now = int(time.time())
         storage = str(worker.storage_base() / "tasks" / task_id)
@@ -674,6 +843,7 @@ class App:
             raise ApiError("文件尚未就绪或已过期", 404, "not_ready")
         if task["user_id"] != self.user["id"] and self.user["role"] != "admin":
             raise ApiError("无权访问该文件", 403, "forbidden")
+        self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
         root = Path(task["storage_path"]).resolve() if task["storage_path"] else worker.storage_base() / "tasks" / task["id"]
         path = (root / row["relpath"]).resolve()
         if not within(root, path) or not path.is_file():
@@ -690,6 +860,7 @@ class App:
         rows = [r for r in db.files_for_task(task_id) if r["status"] == "done"]
         if not rows:
             raise ApiError("没有可下载的文件", 404, "empty")
+        self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
         if len(rows) == 1:
             row = rows[0]
             root = Path(task["storage_path"]).resolve() if task["storage_path"] else worker.storage_base() / "tasks" / task["id"]
@@ -708,6 +879,7 @@ class App:
     
     @route("GET", r"/api/tasks/([A-Za-z0-9]+)/zip")
     def download_zip(self, ctx, task_id):
+        self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
         task = self._owned_task(task_id)
         if task["status"] != "ready":
             raise ApiError("任务尚未就绪", 400, "not_ready")
@@ -1293,6 +1465,30 @@ class App:
                 value = str(body[key] or "").strip()
                 if value and not value.startswith("****"):
                     updates[key] = value[:8000]
+        for key in ("email_login_enabled", "email_use_default_whitelist"):
+            if key in body:
+                updates[key] = bool(body[key])
+        for key in ("smtp_host", "smtp_user", "smtp_from", "smtp_from_name"):
+            if key in body:
+                updates[key] = str(body[key] or "").strip()[:200]
+        if "smtp_security" in body:
+            security = str(body["smtp_security"])
+            if security not in ("ssl", "starttls", "none"):
+                raise ApiError("SMTP 加密方式无效", 400, "bad_smtp")
+            updates["smtp_security"] = security
+        if "smtp_port" in body:
+            updates["smtp_port"] = clamp_int(body.get("smtp_port"), 1, 65535, 465)
+        if "smtp_password" in body:
+            value = str(body["smtp_password"] or "")
+            if value and not value.startswith("****"):
+                updates["smtp_password"] = value[:200]
+        if "email_domain_whitelist" in body:
+            updates["email_domain_whitelist"] = str(body["email_domain_whitelist"] or "")[:4000]
+        for key in ("email_code_ttl", "email_send_interval", "email_hour_limit",
+                    "limit_ip_downloads", "limit_ip_submits", "limit_ip_emails",
+                    "limit_window_minutes"):
+            if key in body:
+                updates[key] = clamp_int(body.get(key), 0, 100000, int(current.get(key, 0) or 0))
         if "storage_root" in body:
             path = str(body["storage_root"] or "").strip()
             if path:
@@ -1659,6 +1855,13 @@ class App:
             "webdav_accounts": services.webdav_accounts_for(user),
             "allow_user_delete": bool(settings.get("allow_user_delete", True)),
             "plans_enabled": bool(settings.get("plans_enabled", False)),
+            "email_login_enabled": bool(settings.get("email_login_enabled")),
+            "email": user.get("email") or "",
+            "limits": {
+                "downloads": int(settings.get("limit_ip_downloads") or 0),
+                "submits": int(settings.get("limit_ip_submits") or 0),
+                "window_minutes": int(settings.get("limit_window_minutes") or 60),
+            },
             "plan": plans.plan_status(user),
         }
 
@@ -1777,6 +1980,16 @@ class App:
             ).fetchone()
         return int(row[0] or 0)
 
+    def _enforce_ip_limit(self, ctx, scope: str, setting: str, label: str) -> None:
+        settings = db.all_settings()
+        limit = int(settings.get(setting) or 0)
+        window = max(1, int(settings.get("limit_window_minutes") or 60)) * 60
+        key = ctx.get("ip_key") or ctx.get("ip") or "unknown"
+        ok, retry = ratelimit.allow(scope, key, limit, window)
+        if not ok:
+            minutes = max(1, retry // 60)
+            raise ApiError(f"{label}过于频繁，请约 {minutes} 分钟后再试", 429, "ip_limited")
+
     def _settings_payload(self) -> dict[str, Any]:
         settings = db.all_settings()
         try:
@@ -1787,7 +2000,7 @@ class App:
         settings["storage_effective"] = str(worker.storage_base())
         settings["version"] = API_VERSION
         # Never expose payment secrets; only report whether they are set.
-        for key in ("pay_alipay_private_key", "pay_wxpay_api_key"):
+        for key in ("pay_alipay_private_key", "pay_wxpay_api_key", "smtp_password"):
             value = str(settings.get(key) or "")
             settings[f"{key}_set"] = bool(value)
             settings[key] = "****set" if value else ""

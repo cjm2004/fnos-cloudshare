@@ -62,6 +62,7 @@ const ICON_PATHS = {
   key: '<circle cx="8" cy="15.5" r="3.5"/><path d="m10.5 13 8-8"/><path d="m15 8.5 2 2M17.5 6l2 2"/>',
   qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM20.5 14v2.5M14 20.5h2.5M20.5 20.5h.01"/>',
   cookie: '<path d="M20.5 12.3A8.5 8.5 0 1 1 11.7 3.5a3.5 3.5 0 0 0 4.4 4.4 3.5 3.5 0 0 0 4.4 4.4z"/><path d="M8.5 9h.01M8.5 15h.01M12.5 13h.01"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7.5 8.5 6 8.5-6"/>',
   wallet: '<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2"/>',
   server: '<rect x="3.5" y="3.5" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="14" width="17" height="6.5" rx="1.5"/><path d="M7 7h.01M7 17.3h.01M11 7h4M11 17.3h4"/>',
   chart: '<path d="M4 20V4"/><path d="M4 20h16"/><path d="M7.5 16V11M11.5 16V7M15.5 16v-3M19 16V9"/>',
@@ -445,23 +446,36 @@ function renderAuth(mode = state.authMode) {
         <div class="auth-mobile-brand"><div class="auth-mark">${LOGO_SVG}</div><div><div class="auth-name">${esc(site.site_name || '云盘共享')}</div><div class="auth-tag">CLOUDSHARE</div></div></div>
         <button class="icon-btn auth-theme" data-act="theme" aria-label="切换主题"><span data-theme-icon></span></button>
         <div class="auth-card">
-          ${registration ? `<div class="auth-tabs">
-            <button class="${mode === 'login' ? 'active' : ''}" data-auth-tab="login">登录</button>
-            <button class="${mode === 'register' ? 'active' : ''}" data-auth-tab="register">注册</button>
+          ${(registration || (state.site && state.site.email_login_enabled)) ? `<div class="auth-tabs">
+            <button class="${mode === 'login' ? 'active' : ''}" data-auth-tab="login">密码登录</button>
+            ${state.site && state.site.email_login_enabled ? `<button class="${mode === 'email' ? 'active' : ''}" data-auth-tab="email">邮箱验证</button>` : ''}
+            ${registration ? `<button class="${mode === 'register' ? 'active' : ''}" data-auth-tab="register">注册</button>` : ''}
           </div>` : ''}
           <div class="auth-card-head">
-            <div class="auth-card-title">${mode === 'register' ? '创建账号' : '欢迎回来'}</div>
-            <div class="auth-card-sub">${mode === 'register' ? (site.register_mode === 'open' ? '本站已开放注册，填写邀请码可获得预设额度。' : '请输入管理员提供的邀请码。') : `登录 ${esc(site.site_name || '云盘共享')}，继续使用你的私人网盘。`}</div>
+            <div class="auth-card-title">${mode === 'register' ? '创建账号' : mode === 'email' ? '邮箱验证登录' : '欢迎回来'}</div>
+            <div class="auth-card-sub">${mode === 'register' ? (site.register_mode === 'open' ? '本站已开放注册，填写邀请码可获得预设额度。' : '请输入管理员提供的邀请码。') : mode === 'email' ? '输入邮箱获取验证码；未注册的邮箱会自动创建账号。' : `登录 ${esc(site.site_name || '云盘共享')}，继续使用你的私人网盘。`}</div>
           </div>
-          <form class="auth-form" id="auth-form">
+          ${mode === 'email' ? `<form class="auth-form" id="email-form">
+            <div class="field"><label>邮箱</label><input class="input input-lg" name="email" type="email" autocomplete="email" placeholder="you@example.com" required></div>
+            <div class="field"><label>验证码</label>
+              <div class="row" style="gap:8px">
+                <input class="input input-lg" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" maxlength="6" style="flex:1" required>
+                <button class="btn btn-lg" type="button" id="send-code" style="white-space:nowrap">获取验证码</button>
+              </div>
+              <div class="hint" id="code-hint"></div>
+            </div>
+            ${site.register_mode === 'invite' ? `<div class="field"><label>邀请码 <span class="label-hint">（首次登录需要）</span></label><input class="input input-lg" name="invite_code" placeholder="例如 A1B2C3D4" style="text-transform:uppercase"></div>` : ''}
+            <div class="auth-error" id="auth-error"></div>
+            <button class="btn btn-primary btn-lg btn-block" type="submit"><span class="btn-label">验证并登录</span></button>
+          </form>` : `<form class="auth-form" id="auth-form">
             <div class="field"><label>用户名</label><input class="input input-lg" name="username" autocomplete="username" placeholder="输入用户名" required></div>
             <div class="field"><label>密码</label><input class="input input-lg" type="password" name="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="输入密码" required></div>
             ${mode === 'register' ? `<div class="field"><label>邀请码 <span class="label-hint">${site.register_mode === 'open' ? '（可选）' : '（必填）'}</span></label><input class="input input-lg" name="invite_code" autocomplete="off" placeholder="例如 A1B2C3D4" style="text-transform:uppercase" ${site.register_mode === 'open' ? '' : 'required'}></div>
             <div class="field"><label>确认密码</label><input class="input input-lg" type="password" name="confirm" autocomplete="new-password" required></div>` : ''}
             <div class="auth-error" id="auth-error"></div>
             <button class="btn btn-primary btn-lg btn-block" type="submit"><span class="btn-label">${mode === 'register' ? '注册并登录' : '登录'}</span></button>
-          </form>
-          <div class="auth-foot">${registration ? (mode === 'register' ? '已有账号？<a href="#" data-auth-tab="login" style="color:var(--accent)">直接登录</a>' : '没有账号？<a href="#" data-auth-tab="register" style="color:var(--accent)">使用邀请码注册</a>') : '本站暂未开放注册，请联系管理员开通账号。'}</div>
+          </form>`}
+          <div class="auth-foot">${mode === 'email' ? '没有邮箱登录？<a href="#" data-auth-tab="login" style="color:var(--accent)">用密码登录</a>' : registration ? (mode === 'register' ? '已有账号？<a href="#" data-auth-tab="login" style="color:var(--accent)">直接登录</a>' : '没有账号？<a href="#" data-auth-tab="register" style="color:var(--accent)">使用邀请码注册</a>') : '本站暂未开放注册，请联系管理员开通账号。'}</div>
         </div>
       </div>
     </div>`;
@@ -488,6 +502,54 @@ function renderAuth(mode = state.authMode) {
     } catch (ex) {
       err.textContent = ex.message; err.classList.add('show');
     } finally { btn.dataset.loading = 'false'; }
+  });
+
+  const emailForm = $('#email-form');
+  emailForm && emailForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(emailForm);
+    const err = $('#auth-error');
+    err.classList.remove('show');
+    const btn = emailForm.querySelector('button[type=submit]');
+    btn.dataset.loading = 'true';
+    try {
+      const me = await api('/api/auth/email/login', { method: 'POST', body: {
+        email: String(f.get('email') || '').trim(),
+        code: String(f.get('code') || '').trim(),
+        invite_code: String(f.get('invite_code') || '').trim(),
+      } });
+      setMe(me);
+      location.hash = '#/dashboard';
+      renderShell();
+    } catch (ex) {
+      err.textContent = ex.message; err.classList.add('show');
+    } finally { btn.dataset.loading = 'false'; }
+  });
+  const sendBtn = $('#send-code');
+  sendBtn && sendBtn.addEventListener('click', async () => {
+    const emailForm2 = $('#email-form');
+    const input = emailForm2 && emailForm2.querySelector('input[name=email]');
+    const email = input ? input.value.trim() : '';
+    const err = $('#auth-error');
+    const hint = $('#code-hint');
+    if (!email) { err.textContent = '请先填写邮箱'; err.classList.add('show'); return; }
+    sendBtn.dataset.loading = 'true';
+    try {
+      const r = await api('/api/auth/email/code', { method: 'POST', body: { email } });
+      const interval = (r && r.interval) || 60;
+      if (hint) hint.textContent = `验证码已发送，${Math.round((r.expires_in || 300) / 60)} 分钟内有效。`;
+      let left = interval;
+      sendBtn.disabled = true;
+      sendBtn.textContent = `${left}s 后重发`;
+      const timer = setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+          clearInterval(timer); sendBtn.disabled = false; sendBtn.textContent = '获取验证码';
+        } else { sendBtn.textContent = `${left}s 后重发`; }
+      }, 1000);
+    } catch (ex) {
+      err.textContent = ex.message; err.classList.add('show');
+    } finally { sendBtn.dataset.loading = 'false'; }
   });
 }
 
@@ -1734,6 +1796,35 @@ async function renderAdminSettings() {
         <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" id="s-default-retention" value="${s.default_retention_days || 7}"></div>
         <div class="field"><label>全站限速（KB/s，0 不限）</label><input class="input" type="number" min="0" id="s-global-speed" value="${s.global_speed_kbps || 0}"><div class="hint">与用户限速取较小值。</div></div>
       </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('mail')}邮箱验证登录</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">开启邮箱验证码登录</div><div class="sr-desc">登录页会出现「邮箱验证」入口；未注册的邮箱按注册模式自动建号。</div></div><label class="switch"><input type="checkbox" id="s-email-login" ${s.email_login_enabled ? 'checked' : ''}></label></div>
+        <div class="field-row"><div class="field"><label>SMTP 服务器</label><input class="input" id="s-smtp-host" value="${esc(s.smtp_host || '')}" placeholder="smtp.qq.com"></div>
+          <div class="field"><label>端口</label><input class="input" id="s-smtp-port" type="number" value="${s.smtp_port || 465}" placeholder="465"></div></div>
+        <div class="field-row"><div class="field"><label>加密方式</label><select class="select" id="s-smtp-security">
+          ${[['ssl','SSL/TLS（465）'],['starttls','STARTTLS（587）'],['none','不加密（25）']].map(([v,l]) => `<option value="${v}" ${s.smtp_security === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></div>
+          <div class="field"><label>发件人地址</label><input class="input" id="s-smtp-from" value="${esc(s.smtp_from || '')}" placeholder="notice@example.com"></div></div>
+        <div class="field-row"><div class="field"><label>SMTP 用户名</label><input class="input" id="s-smtp-user" value="${esc(s.smtp_user || '')}" placeholder="notice@example.com" autocomplete="off"></div>
+          <div class="field"><label>SMTP 密码 / 授权码</label><input class="input" id="s-smtp-pass" type="password" placeholder="${s.smtp_password_set ? '已配置，留空保持不变' : '邮箱授权码'}"></div></div>
+        <div class="field"><label>发件人显示名</label><input class="input" id="s-smtp-name" value="${esc(s.smtp_from_name || '云盘共享')}"></div>
+        <div class="field"><label>发件测试</label>
+          <div class="row" style="gap:8px"><input class="input" id="s-smtp-test-to" placeholder="收件邮箱" style="flex:1">
+          <button class="btn" data-act="smtp-test">${icon('mail')}发送测试</button></div>
+          <div class="hint" id="smtp-test-result"></div></div>
+        <div class="switch-row"><div><div class="sr-title">使用默认邮箱后缀白名单</div><div class="sr-desc">内置 QQ、163、126、Gmail、Outlook、iCloud 等常用后缀。</div></div><label class="switch"><input type="checkbox" id="s-email-default-wl" ${s.email_use_default_whitelist !== false ? 'checked' : ''}></label></div>
+        <div class="field"><label>额外允许的邮箱后缀</label><textarea class="textarea" id="s-email-wl" style="min-height:60px" placeholder="example.com&#10;@company.cn">${esc(s.email_domain_whitelist || '')}</textarea>
+          <div class="hint">每行一个，可写 <code class="inline-code">example.com</code> 或 <code class="inline-code">@example.com</code>；关闭上面的默认白名单且这里为空时，允许任意邮箱后缀。</div></div>
+        <div class="field-row"><div class="field"><label>验证码有效期（秒）</label><input class="input" id="s-email-ttl" type="number" min="60" value="${s.email_code_ttl || 300}"></div>
+          <div class="field"><label>同邮箱发送间隔（秒）</label><input class="input" id="s-email-interval" type="number" min="30" value="${s.email_send_interval || 60}"></div></div>
+        <div class="field"><label>同邮箱每小时最多发送</label><input class="input" id="s-email-hour" type="number" min="0" value="${s.email_hour_limit || 5}"><div class="hint">0 = 不限。</div></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('shield')}同公网 IP 限流</div></div><div class="card-body stack" style="gap:14px">
+        <div class="field-row"><div class="field"><label>每 IP 下载次数上限</label><input class="input" id="s-limit-dl" type="number" min="0" value="${s.limit_ip_downloads || 0}"></div>
+          <div class="field"><label>每 IP 提交任务上限</label><input class="input" id="s-limit-sub" type="number" min="0" value="${s.limit_ip_submits || 0}"></div></div>
+        <div class="field-row"><div class="field"><label>每 IP 获取验证码上限</label><input class="input" id="s-limit-mail" type="number" min="0" value="${s.limit_ip_emails || 0}"></div>
+          <div class="field"><label>统计窗口（分钟）</label><input class="input" id="s-limit-window" type="number" min="1" value="${s.limit_window_minutes || 60}"></div></div>
+        <div class="hint">0 = 不限。反向代理后请确保透传 X-Forwarded-For，否则会按代理 IP 统计。</div>
+      </div></div>
       <div class="card"><div class="card-head"><div class="section-title">${icon('wallet')}套餐与支付</div></div><div class="card-body stack" style="gap:14px">
         <div class="switch-row"><div><div class="sr-title">套餐功能总开关</div><div class="sr-desc">关闭后用户看不到套餐页，也不能下单；已购买的套餐继续有效。</div></div><label class="switch"><input type="checkbox" id="s-plans-enabled" ${s.plans_enabled ? 'checked' : ''}></label></div>
         <div class="switch-row"><div><div class="sr-title">手动支付</div><div class="sr-desc">用户下单后由管理员在「订单」里确认到账并开通。</div></div><label class="switch"><input type="checkbox" id="s-pay-manual" ${s.pay_manual_enabled !== false ? 'checked' : ''}></label></div>
@@ -1791,8 +1882,8 @@ async function refreshUpdateStatus() {
   }
 }
 
-async function saveSettings() {
-  const body = {
+function settingsPayload() {
+  return {
     site_name: $('#s-site-name').value.trim(),
     announcement: $('#s-announcement').value.trim(),
     register_mode: $('#s-register-mode').value,
@@ -1821,7 +1912,32 @@ async function saveSettings() {
     pay_wxpay_mch_id: $('#s-wx-mchid') ? $('#s-wx-mchid').value.trim() : '',
     pay_wxpay_api_key: $('#s-wx-key') ? $('#s-wx-key').value.trim() : '',
     pay_notify_base: $('#s-notify-base') ? $('#s-notify-base').value.trim() : '',
+    email_login_enabled: $('#s-email-login') ? $('#s-email-login').checked : false,
+    smtp_host: $('#s-smtp-host') ? $('#s-smtp-host').value.trim() : '',
+    smtp_port: $('#s-smtp-port') ? Number($('#s-smtp-port').value || 465) : 465,
+    smtp_security: $('#s-smtp-security') ? $('#s-smtp-security').value : 'ssl',
+    smtp_from: $('#s-smtp-from') ? $('#s-smtp-from').value.trim() : '',
+    smtp_user: $('#s-smtp-user') ? $('#s-smtp-user').value.trim() : '',
+    smtp_password: $('#s-smtp-pass') ? $('#s-smtp-pass').value.trim() : '',
+    smtp_from_name: $('#s-smtp-name') ? $('#s-smtp-name').value.trim() : '云盘共享',
+    email_use_default_whitelist: $('#s-email-default-wl') ? $('#s-email-default-wl').checked : true,
+    email_domain_whitelist: $('#s-email-wl') ? $('#s-email-wl').value : '',
+    email_code_ttl: $('#s-email-ttl') ? Number($('#s-email-ttl').value || 300) : 300,
+    email_send_interval: $('#s-email-interval') ? Number($('#s-email-interval').value || 60) : 60,
+    email_hour_limit: $('#s-email-hour') ? Number($('#s-email-hour').value || 0) : 0,
+    limit_ip_downloads: $('#s-limit-dl') ? Number($('#s-limit-dl').value || 0) : 0,
+    limit_ip_submits: $('#s-limit-sub') ? Number($('#s-limit-sub').value || 0) : 0,
+    limit_ip_emails: $('#s-limit-mail') ? Number($('#s-limit-mail').value || 0) : 0,
+    limit_window_minutes: $('#s-limit-window') ? Number($('#s-limit-window').value || 60) : 60,
   };
+}
+
+async function saveSettingsSilent() {
+  await api('/api/admin/settings', { method: 'PUT', body: settingsPayload() });
+}
+
+async function saveSettings() {
+  const body = settingsPayload();
   try {
     const res = await api('/api/admin/settings', { method: 'PUT', body });
     toast(res.note || '设置已保存', 'success');
@@ -1928,6 +2044,25 @@ document.addEventListener('click', async (e) => {
   }
   const authTab = e.target.closest('[data-auth-tab]');
   if (authTab) { e.preventDefault(); renderAuth(authTab.dataset.authTab); return; }
+  const smtpTest = e.target.closest('[data-act="smtp-test"]');
+  if (smtpTest) {
+    e.preventDefault();
+    const box = $('#smtp-test-result');
+    const to = ($('#s-smtp-test-to') || {}).value || '';
+    if (!to.trim()) { if (box) box.textContent = '请先填写收件邮箱'; return; }
+    smtpTest.dataset.loading = 'true';
+    if (box) box.textContent = '正在发送…';
+    try {
+      await saveSettingsSilent();
+      await api('/api/admin/email/test', { method: 'POST', body: { to: to.trim() } });
+      if (box) box.textContent = '发送成功，请查收收件箱（含垃圾邮件）。';
+      toast('测试邮件已发送', 'success');
+    } catch (err) {
+      if (box) box.textContent = '发送失败：' + err.message;
+      toast(err.message, 'error');
+    } finally { smtpTest.dataset.loading = 'false'; }
+    return;
+  }
   const buyPlan = e.target.closest('[data-buy-plan]');
   if (buyPlan) { e.preventDefault(); openBuyModal(buyPlan.dataset.buyPlan); return; }
   const planAdd = e.target.closest('[data-act="plan-add"]');

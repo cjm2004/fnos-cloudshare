@@ -49,6 +49,25 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "pay_wxpay_api_key": "",
     "pay_notify_base": "",
     "plan_default_days": 30,
+    # ---- email login ----
+    "email_login_enabled": False,
+    "smtp_host": "",
+    "smtp_port": 465,
+    "smtp_security": "ssl",          # ssl | starttls | none
+    "smtp_user": "",
+    "smtp_password": "",
+    "smtp_from": "",
+    "smtp_from_name": "云盘共享",
+    "email_use_default_whitelist": True,
+    "email_domain_whitelist": "",
+    "email_code_ttl": 300,
+    "email_send_interval": 60,
+    "email_hour_limit": 5,
+    # ---- per-IP limits ----
+    "limit_ip_downloads": 300,
+    "limit_ip_submits": 30,
+    "limit_ip_emails": 10,
+    "limit_window_minutes": 60,
 }
 
 SCHEMA = """
@@ -71,7 +90,8 @@ CREATE TABLE IF NOT EXISTS users (
     plan_name TEXT NOT NULL DEFAULT '',
     plan_started_at INTEGER NOT NULL DEFAULT 0,
     plan_expires_at INTEGER NOT NULL DEFAULT 0,
-    plan_previous TEXT NOT NULL DEFAULT '{}'
+    plan_previous TEXT NOT NULL DEFAULT '{}',
+    email TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -243,6 +263,27 @@ CREATE TABLE IF NOT EXISTS user_plans (
     status TEXT NOT NULL DEFAULT 'active'
 );
 CREATE INDEX IF NOT EXISTS idx_user_plans_user ON user_plans(user_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS email_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT 'login',
+    ip TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_email_codes_email ON email_codes(email, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rate_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    key TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rate_events ON rate_events(scope, key, at);
 """
 
 
@@ -301,6 +342,13 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
                     conn.execute("UPDATE users SET allowed_providers=? WHERE id=?",
                                  (json.dumps(allowed, ensure_ascii=False), row["id"]))
         except (ValueError, TypeError, sqlite3.Error):
+            pass
+        if "email" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        try:
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email "
+                         "ON users(email) WHERE email<>''")
+        except sqlite3.Error:
             pass
         if version < SCHEMA_VERSION:
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
