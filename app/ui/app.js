@@ -122,6 +122,7 @@ function fmtSpeed(bps) {
 function fmtGB(bytes) {
   if (!bytes) return '0';
   const gb = bytes / (1024 ** 3);
+  if (gb < 0.01) return gb.toFixed(3);
   return gb >= 100 ? gb.toFixed(0) : gb >= 10 ? gb.toFixed(1) : gb.toFixed(2);
 }
 function fmtDate(ts, withTime = false) {
@@ -805,10 +806,10 @@ async function renderDashboard() {
             <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
             <circle class="ring-fg" cx="60" cy="60" r="52" stroke-dasharray="${circumference.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"></circle>
           </svg>
-          <div class="quota-ring-label"><div class="quota-pct">${u.quota_bytes ? (u.percent > 0 && u.percent < 1 ? '&lt;1' : Math.round(u.percent)) : '∞'}<small>${u.quota_bytes ? '%' : ''}</small></div><div class="tiny muted">${u.quota_bytes ? '已用配额' : '无限配额'}</div></div>
+          <div class="quota-ring-label"><div class="quota-pct">${u.quota_bytes ? (u.percent > 0 && u.percent < 1 ? '&lt;1' : Math.round(u.percent)) : '∞'}<small>${u.quota_bytes ? '%' : ''}</small></div><div class="tiny muted">${u.quota_bytes ? '已用容量' : '容量不限'}</div></div>
         </div>
         <div class="quota-meta">
-          <div class="quota-title">${quotaCycleText(u.quota_days)}下载配额${u.quota_days ? '' : '（不重置）'}</div>
+          <div class="quota-title">${quotaCycleText(u.quota_days)}容量（转存进 NAS）${u.quota_days ? '' : '，不重置'}</div>
           <div class="quota-numbers">${esc(u.used_text)} <span class="of">/ ${esc(u.quota_text)}</span></div>
           <div class="quota-sub">${u.quota_bytes ? `剩余 ${esc(u.remaining_text)}${u.reserved_bytes ? ` · 进行中预留 ${fmtBytes(u.reserved_bytes)}` : ''}` : '管理员未限制你的下载总量'}</div>
           ${(u.voucher_quota_bytes || u.plan_quota_bytes) ? `<div class="quota-sub">${[
@@ -816,6 +817,8 @@ async function renderDashboard() {
             u.plan_quota_bytes ? `套餐 +${esc(u.plan_quota_text)} 已用 ${fmtBytes(u.plan_used_bytes)}` : '',
             `基础 ${esc(u.base_quota_text)} 已用 ${fmtBytes(u.base_used_bytes)}`,
           ].filter(Boolean).join(' · ')}</div>` : ''}
+          ${u.egress_quota_bytes ? `<div class="quota-sub">下载容量 ${fmtBytes(u.egress_used_bytes)} / ${esc(u.egress_quota_text)} · 剩余 ${esc(u.egress_remaining_text)}</div>
+          <div class="meter" style="margin-top:6px"><span style="width:${Math.min(100, u.egress_percent || 0)}%"></span></div>` : '<div class="quota-sub">下载容量不限（只限速）</div>'}
           <div class="quota-chips">
             <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
             <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
@@ -1648,7 +1651,8 @@ function openUserModal(user = null) {
       <div class="row wrap" style="gap:6px">${['quark', 'baidu', 'baidu_fnos', 'pan123', 'webdav'].map((p) => `<label class="check"><input type="checkbox" data-provider="${p}" ${selected.has(p) ? 'checked' : ''}> ${providerLabel(p)}</label>`).join('')}</div>
     </div>
     <div class="field-row mt12">
-      <div class="field"><label>配额（GB，0 为不限）</label><input class="input" type="number" step="0.1" min="0" id="u-quota" value="${user ? (user.quota_bytes ? fmtGB(user.quota_bytes) : '0') : '20'}"></div>
+      <div class="field"><label>容量 · 入库（GB，0 为不限）</label><input class="input" type="number" step="0.1" min="0" id="u-quota" value="${user ? (user.quota_bytes ? fmtGB(user.quota_bytes) : '0') : '20'}"><div class="hint">网盘 → NAS 的转存量，落盘时扣。</div></div>
+      <div class="field"><label>下载容量 · 出库（GB，0 为不限）</label><input class="input" type="number" step="0.01" min="0" id="u-egress" value="${user ? (user.egress_bytes ? fmtGB(user.egress_bytes) : '0') : '0'}"><div class="hint">NAS → 用户浏览器的传输量，按实际发送字节扣。</div></div>
       <div class="field"><label>周期天数（0 = 长期不重置）</label><input class="input" type="number" min="0" max="3650" id="u-period" value="${user ? (user.quota_days || 0) : 30}"><div class="hint">按天数循环，到期自动归零重新计算已用配额。</div></div>
     </div>
     <div class="field-row mt12">
@@ -1673,6 +1677,7 @@ function openUserModal(user = null) {
           username: root.querySelector('#u-username').value.trim(),
           allowed_providers: providers,
           quota_bytes: Math.round(Number(root.querySelector('#u-quota').value || 0) * (1024 ** 3)),
+          egress_bytes: Math.round(Number(root.querySelector('#u-egress').value || 0) * (1024 ** 3)),
           quota_days: Number(root.querySelector('#u-period').value || 0),
           speed_kbps: Number(root.querySelector('#u-speed').value || 0),
           max_tasks: Number(root.querySelector('#u-max').value || 0),
@@ -1725,7 +1730,8 @@ async function renderAdminInvites() {
       <div class="grid g3" style="gap:12px">
         <div class="field"><label>可使用次数</label><input class="input" type="number" min="1" max="9999" id="inv-uses" value="1"></div>
         <div class="field"><label>有效期（小时，0 长期）</label><input class="input" type="number" min="0" id="inv-hours" value="72"></div>
-        <div class="field"><label>预设配额（GB，0 不限）</label><input class="input" type="number" min="0" step="0.1" id="inv-quota" value="20"></div>
+        <div class="field"><label>预设容量 · 入库（GB，0 不限）</label><input class="input" type="number" min="0" step="0.1" id="inv-quota" value="20"></div>
+        <div class="field"><label>预设下载容量 · 出库（GB，0 不限）</label><input class="input" type="number" min="0" step="0.01" id="inv-egress" value="0"></div>
         <div class="field"><label>周期天数（0 = 长期）</label><input class="input" type="number" min="0" max="3650" id="inv-period" value="30"></div>
         <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" type="number" min="0" id="inv-speed" value="0"></div>
         <div class="field"><label>最大并发</label><input class="input" type="number" min="0" id="inv-max" value="2"></div>
@@ -1752,6 +1758,7 @@ async function createInvite() {
     max_uses: Number($('#inv-uses').value || 1),
     expires_hours: Number($('#inv-hours').value || 0),
     quota_bytes: Math.round(Number($('#inv-quota').value || 0) * (1024 ** 3)),
+    egress_bytes: Math.round(Number($('#inv-egress').value || 0) * (1024 ** 3)),
     quota_days: Number($('#inv-period').value || 0),
     allowed_providers: (() => {
       const box = document.getElementById('inv-providers');
@@ -1895,8 +1902,9 @@ async function renderAdminStorage() {
         <div class="notice info">${icon('info')}<div>缓存默认保留 7 天（按用户设置覆盖）。到期后后台自动清理，配额不会退回。</div></div>
       </div></div>
       <div class="card"><div class="card-head"><div class="section-title">${icon('users')}默认限额</div></div><div class="card-body stack" style="gap:14px">
-        <div class="field-row"><div class="field"><label>默认配额（GB）</label><input class="input" type="number" min="0" step="0.1" data-set="default_quota_bytes" data-kind="gb" value="${s.default_quota_bytes ? fmtGB(s.default_quota_bytes) : 0}"></div>
+        <div class="field-row"><div class="field"><label>默认容量 · 入库（GB）</label><input class="input" type="number" min="0" step="0.1" data-set="default_quota_bytes" data-kind="gb" value="${s.default_quota_bytes ? fmtGB(s.default_quota_bytes) : 0}"></div>
           <div class="field"><label>周期天数（0 = 长期）</label><input class="input" type="number" min="0" max="3650" data-set="default_quota_days" data-kind="num" value="${s.default_quota_days ?? 30}"></div></div>
+        <div class="field"><label>默认下载容量 · 出库（GB，0 不限）</label><input class="input" type="number" min="0" step="0.01" data-set="default_egress_bytes" data-kind="gb" value="${s.default_egress_bytes ? fmtGB(s.default_egress_bytes) : 0}"><div class="hint">NAS → 用户的传输额度，按周期归零。</div></div>
         <div class="field-row"><div class="field"><label>默认限速（KB/s）</label><input class="input" type="number" min="0" data-set="default_speed_kbps" data-kind="num" value="${s.default_speed_kbps || 0}"></div>
           <div class="field"><label>默认并发</label><input class="input" type="number" min="0" data-set="default_max_tasks" data-kind="num" value="${s.default_max_tasks || 2}"></div></div>
         <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" data-set="default_retention_days" data-kind="num" value="${s.default_retention_days || 7}"></div>
@@ -2422,8 +2430,9 @@ function planBanner(plan, usage) {
 
 function planFeatureList(p) {
   const items = [];
-  if (p.quota_bytes) items.push(`额外配额 ${p.quota_label}（叠加在原有配额上）`);
-  else items.push('配额不限');
+  if (p.quota_bytes) items.push(`额外容量 ${p.quota_label}（叠加在原有容量上）`);
+  else items.push('容量不限');
+  if (p.egress_bytes) items.push(`下载容量 +${fmtBytes(p.egress_bytes)}`);
   items.push(p.speed_kbps ? `限速提升到 ${p.speed_label}（取更快）` : '不限速');
   items.push(p.max_tasks ? `最多 ${p.max_tasks} 个并发任务` : '并发不限');
   items.push(`缓存保留 ${p.retention_days} 天`);
@@ -2608,7 +2617,8 @@ function openPlanEditor(plan) {
       <div class="field"><label>有效期（天，0 = 长期）</label><input class="input" id="p-days" type="number" min="0" value="${p.duration_days}"></div>
     </div>
     <div class="field-row">
-      <div class="field"><label>下载配额（GB，0 不限）</label><input class="input" id="p-quota" type="number" min="0" step="1" value="${p.quota_bytes ? Math.round(p.quota_bytes / 1073741824) : 0}"></div>
+      <div class="field"><label>容量 · 入库（GB，0 不限）</label><input class="input" id="p-quota" type="number" min="0" step="1" value="${p.quota_bytes ? Math.round(p.quota_bytes / 1073741824) : 0}"></div>
+      <div class="field"><label>下载容量 · 出库（GB，0 不限）</label><input class="input" id="p-egress" type="number" min="0" step="1" value="${p.egress_bytes ? Math.round(p.egress_bytes / 1073741824) : 0}"></div>
       <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" id="p-speed" type="number" min="0" value="${p.speed_kbps}"><div class="hint">5 MB/s = 5120 KB/s。</div></div>
     </div>
     <div class="field-row">
@@ -2636,6 +2646,7 @@ function openPlanEditor(plan) {
           price: Number(root.querySelector('#p-price').value || 0),
           duration_days: Number(root.querySelector('#p-days').value || 0),
           quota_bytes: Math.round(Number(root.querySelector('#p-quota').value || 0) * 1073741824),
+          egress_bytes: Math.round(Number(root.querySelector('#p-egress').value || 0) * 1073741824),
           speed_kbps: Number(root.querySelector('#p-speed').value || 0),
           max_tasks: Number(root.querySelector('#p-tasks').value || 0),
           retention_days: Number(root.querySelector('#p-retention').value || 7),

@@ -29,6 +29,7 @@ def plan_json(row, admin: bool = False) -> dict[str, Any]:
         "price": payments.money(row["price_cents"]),
         "duration_days": int(row["duration_days"] or 0),
         "quota_bytes": int(row["quota_bytes"] or 0),
+        "egress_bytes": int(row["egress_bytes"] or 0),
         "quota_label": services.human_size(row["quota_bytes"]) if row["quota_bytes"] else "不限",
         "speed_kbps": int(row["speed_kbps"] or 0),
         "speed_label": f"{row['speed_kbps']} KB/s" if row["speed_kbps"] else "不限速",

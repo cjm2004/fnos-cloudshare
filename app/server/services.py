@@ -66,6 +66,7 @@ def public_user(user: dict) -> dict[str, Any]:
         # base values only; the effective (base + plan) numbers come from usage
         "quota_bytes": int(user["quota_bytes"] or 0),
         "quota_days": int(user.get("quota_days") or 0),
+        "egress_bytes": int(user.get("egress_bytes") or 0),
         "speed_kbps": int(user["speed_kbps"] or 0),
         "max_tasks": int(user["max_tasks"] or 0),
         "retention_days": int(user["retention_days"] or 0),
@@ -119,6 +120,7 @@ def effective_limits(user: dict) -> dict[str, Any]:
     unlimited and always wins.
     """
     base_quota = int(user.get("quota_bytes") or 0)
+    base_egress = int(user.get("egress_bytes") or 0)
     base_speed = int(user.get("speed_kbps") or 0)
     base_tasks = int(user.get("max_tasks") or 0)
     base_days = int(user.get("retention_days") or 0)
@@ -127,7 +129,7 @@ def effective_limits(user: dict) -> dict[str, Any]:
     vouchers, voucher_total, voucher_used = grants.voucher_breakdown(user["id"], used)
     active = plan_active(user)
     plan_quota = int(user.get("plan_quota_bytes") or 0) if active else 0
-    p_speed = p_tasks = p_days = 0
+    p_speed = p_tasks = p_days = p_egress = 0
     p_prov: list[str] = []
     plan_used = 0
     if active:
@@ -136,17 +138,23 @@ def effective_limits(user: dict) -> dict[str, Any]:
             p_speed = int(plan_row.get("speed_kbps") or 0)
             p_tasks = int(plan_row.get("max_tasks") or 0)
             p_days = int(plan_row.get("retention_days") or 0)
+            p_egress = int(plan_row.get("egress_bytes") or 0)
             p_prov = json_field(plan_row.get("allowed_providers"), [])
             if not plan_quota:
                 plan_quota = int(plan_row.get("quota_bytes") or 0)
     plan_used = min(max(0, used - voucher_used), plan_quota) if plan_quota else 0
     base_used = max(0, used - voucher_used - plan_used)
 
-    # quota total
+    # quota total (ingress: vouchers → plan → base)
     if base_quota == 0:
         quota = 0  # base unlimited
     else:
         quota = voucher_total + plan_quota + base_quota
+    # egress quota (NAS→user): base + active plan, 0 = unlimited
+    if base_egress == 0:
+        egress_quota = 0
+    else:
+        egress_quota = base_egress + (p_egress if active else 0)
     # speed: unlimited wins, otherwise the fastest available source
     speeds = [x for x in (base_speed, p_speed) if x > 0]
     voucher_speeds = [v["speed_kbps"] for v in vouchers
@@ -165,9 +173,13 @@ def effective_limits(user: dict) -> dict[str, Any]:
     return {
         "quota_bytes": quota,
         "quota_days": int(user.get("quota_days") or 0),
+        "egress_bytes": int(user.get("egress_bytes") or 0),
         "quota_anchor_at": db.quota_cycle_start(user),
         "base_quota_bytes": base_quota,
         "plan_quota_bytes": plan_quota,
+        "egress_quota_bytes": egress_quota,
+        "base_egress_bytes": base_egress,
+        "plan_egress_bytes": p_egress if active else 0,
         "voucher_quota_bytes": voucher_total,
         "used_bytes": used,
         "base_used_bytes": base_used,
@@ -196,6 +208,11 @@ def usage_summary(user: dict) -> dict[str, Any]:
     base_used = int(limits["base_used_bytes"] or 0)
     plan_used = int(limits["plan_used_bytes"] or 0)
     voucher_used = int(limits["voucher_used_bytes"] or 0)
+    egress_quota = int(limits["egress_quota_bytes"] or 0)
+    egress_used = db.egress_bytes_cycle(user) if egress_quota else 0
+    egress_remaining = max(0, egress_quota - egress_used) if egress_quota else 0
+    egress_percent = (min(100.0, round(egress_used * 100.0 / egress_quota, 2))
+                      if egress_quota > 0 else 0.0)
     remaining = max(0, quota - used) if quota > 0 else 0
     percent = min(100.0, round(used * 100.0 / quota, 2)) if quota > 0 else 0.0
     with db.db() as conn:
@@ -207,6 +224,7 @@ def usage_summary(user: dict) -> dict[str, Any]:
     return {
         "quota_bytes": quota,
         "quota_days": int(user.get("quota_days") or 0),
+        "egress_bytes": int(user.get("egress_bytes") or 0),
         "quota_cycle_text": quota_cycle_text(user.get("quota_days")),
         "used_bytes": used,
         "reserved_bytes": reserved,
@@ -226,12 +244,23 @@ def usage_summary(user: dict) -> dict[str, Any]:
         "plan_quota_text": human_size(plan_quota) if plan_quota else "",
         "plan_used_bytes": plan_used,
         "plan_remaining_bytes": max(0, plan_quota - plan_used) if plan_quota else 0,
+        "base_egress_bytes": int(limits["base_egress_bytes"] or 0),
+        "plan_egress_bytes": int(limits["plan_egress_bytes"] or 0),
         "voucher_quota_bytes": voucher_total,
         "voucher_quota_text": human_size(voucher_total) if voucher_total else "",
         "voucher_used_bytes": voucher_used,
         "voucher_remaining_bytes": max(0, voucher_total - voucher_used) if voucher_total else 0,
         "vouchers": limits["vouchers"],
         "plan_active": bool(limits["plan_active"]),
+        "egress_quota_bytes": egress_quota,
+        "egress_used_bytes": egress_used,
+        "egress_remaining_bytes": egress_remaining,
+        "egress_percent": egress_percent,
+        "egress_quota_text": human_size(egress_quota) if egress_quota else "不限",
+        "egress_used_text": human_size(egress_used),
+        "egress_remaining_text": human_size(egress_remaining) if egress_quota else "不限",
+        "base_egress_bytes": int(limits["base_egress_bytes"] or 0),
+        "plan_egress_bytes": int(limits["plan_egress_bytes"] or 0),
     }
 
 

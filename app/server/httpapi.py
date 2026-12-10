@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.8.3"
+API_VERSION = "1.9.0"
 
 
 class ApiError(Exception):
@@ -472,6 +472,7 @@ class App:
             defaults = {
                 "allowed_providers": self._default_providers(settings),
                 "quota_bytes": int(settings.get("default_quota_bytes") or 0),
+                "egress_bytes": int(settings.get("default_egress_bytes") or 0),
                 "quota_days": int(settings.get("default_quota_days") or 0),
                 "speed_kbps": int(settings.get("default_speed_kbps") or 0),
                 "max_tasks": int(settings.get("default_max_tasks") or 2),
@@ -484,11 +485,13 @@ class App:
                 with db.db() as conn:
                     cur = conn.execute(
                         "INSERT INTO users(username,password_hash,role,created_at,email,"
-                        "allowed_providers,quota_bytes,quota_days,quota_anchor_at,speed_kbps,"
-                        "max_tasks,retention_days,note) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?)",
+                        "allowed_providers,quota_bytes,egress_bytes,quota_days,"
+                        "quota_anchor_at,speed_kbps,max_tasks,retention_days,note) "
+                        "VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?,?)",
                         (username, hash_password(secrets.token_urlsafe(24)), now, addr,
                          json.dumps(defaults["allowed_providers"], ensure_ascii=False),
-                         int(defaults["quota_bytes"]), int(defaults["quota_days"]), now,
+                         int(defaults["quota_bytes"]), int(defaults["egress_bytes"]),
+                         int(defaults["quota_days"]), now,
                          int(defaults["speed_kbps"]), int(defaults["max_tasks"]),
                          int(defaults["retention_days"]), ""))
                     user_id = cur.lastrowid
@@ -600,6 +603,7 @@ class App:
         defaults = {
             "allowed_providers": self._default_providers(settings),
             "quota_bytes": int(settings.get("default_quota_bytes") or 0),
+            "egress_bytes": int(settings.get("default_egress_bytes") or 0),
             "quota_days": int(settings.get("default_quota_days") or 0),
             "speed_kbps": int(settings.get("default_speed_kbps") or 0),
             "max_tasks": int(settings.get("default_max_tasks") or 2),
@@ -611,11 +615,12 @@ class App:
             with db.db() as conn:
                 cur = conn.execute(
                     "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
-                    "quota_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,retention_days,note) "
-                    "VALUES (?,?,'user',?,?,?,?,?,?,?,?,?)",
+                    "quota_bytes,egress_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,"
+                    "retention_days,note) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?)",
                     (username, hash_password(password), now,
                      json.dumps(defaults["allowed_providers"], ensure_ascii=False),
-                     int(defaults["quota_bytes"]), int(defaults["quota_days"]), now,
+                     int(defaults["quota_bytes"]), int(defaults["egress_bytes"]),
+                     int(defaults["quota_days"]), now,
                      int(defaults["speed_kbps"]), int(defaults["max_tasks"]),
                      int(defaults["retention_days"]), ""),
                 )
@@ -894,6 +899,8 @@ class App:
         if not files:
             raise ApiError("没有可打包的文件", 404, "empty")
         total = sum(int(r["size"] or 0) for r in files)
+        if ctx["handler"].command != "HEAD":
+            self._check_egress(total)
         archive = f"{safe_filename(task['title'])}.zip"
         handler = ctx["handler"]
         handler.send_response(200)
@@ -1230,11 +1237,12 @@ class App:
         with db.db() as conn:
             cur = conn.execute(
                 "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
-                "quota_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,retention_days,note,enabled) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "quota_bytes,egress_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,"
+                "retention_days,note,enabled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (username, hash_password(password), "admin" if body.get("role") == "admin" else "user",
                  now, json.dumps(values["allowed_providers"]),
-                 values["quota_bytes"], values["quota_days"], now, values["speed_kbps"],
+                 values["quota_bytes"], values["egress_bytes"], values["quota_days"], now,
+                 values["speed_kbps"],
                  values["max_tasks"], values["retention_days"], values["note"],
                  1 if body.get("enabled", True) else 0),
             )
@@ -1329,8 +1337,8 @@ class App:
         max_uses = clamp_int(body.get("max_uses"), 1, 9999, 1)
         hours = clamp_int(body.get("expires_hours"), 0, 8760, 0)
         config = {}
-        for key in ("allowed_providers", "quota_bytes", "quota_days", "speed_kbps",
-                    "max_tasks", "retention_days"):
+        for key in ("allowed_providers", "quota_bytes", "egress_bytes", "quota_days",
+                    "speed_kbps", "max_tasks", "retention_days"):
             value = body.get(key)
             if value in (None, "", []):
                 continue
@@ -1340,8 +1348,9 @@ class App:
                 if not value:
                     continue
             config[key] = value
-        if "quota_bytes" in config:
-            config["quota_bytes"] = parse_bytes(config["quota_bytes"])
+        for key in ("quota_bytes", "egress_bytes"):
+            if key in config:
+                config[key] = parse_bytes(config[key])
         now = int(time.time())
         try:
             with db.db() as conn:
@@ -1454,6 +1463,8 @@ class App:
         for key in ("default_max_tasks", "default_retention_days", "worker_concurrency"):
             if key in body:
                 updates[key] = clamp_int(body[key], 0, 3650, int(current.get(key, 0) or 0))
+        if "default_egress_bytes" in body:
+            updates["default_egress_bytes"] = max(0, parse_bytes(body.get("default_egress_bytes")))
         if "default_allowed_providers" in body:
             raw = body.get("default_allowed_providers")
             if isinstance(raw, str):
@@ -1943,6 +1954,7 @@ class App:
             "price_cents": price_cents,
             "duration_days": clamp_int(body.get("duration_days"), 0, 36500, 30),
             "quota_bytes": max(0, parse_bytes(body.get("quota_bytes"))),
+            "egress_bytes": max(0, parse_bytes(body.get("egress_bytes"))),
             "speed_kbps": max(0, clamp_int(body.get("speed_kbps"), 0, 10 ** 7, 0)),
             "max_tasks": clamp_int(body.get("max_tasks"), 0, 100, 0),
             "retention_days": clamp_int(body.get("retention_days"), 1, 3650, 7),
@@ -1960,10 +1972,11 @@ class App:
         with db.db() as conn:
             cur = conn.execute(
                 "INSERT INTO plans(name,subtitle,price_cents,duration_days,quota_bytes,"
-                "speed_kbps,max_tasks,retention_days,allowed_providers,features,badge,"
-                "enabled,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "egress_bytes,speed_kbps,max_tasks,retention_days,allowed_providers,features,badge,"
+                "enabled,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (values["name"], values["subtitle"], values["price_cents"],
-                 values["duration_days"], values["quota_bytes"], values["speed_kbps"],
+                 values["duration_days"], values["quota_bytes"], values["egress_bytes"],
+                 values["speed_kbps"],
                  values["max_tasks"], values["retention_days"],
                  json.dumps(values["allowed_providers"], ensure_ascii=False),
                  json.dumps(values["features"], ensure_ascii=False), values["badge"],
@@ -1987,7 +2000,9 @@ class App:
                 "name": values["name"], "subtitle": values["subtitle"],
                 "price_cents": values["price_cents"],
                 "duration_days": values["duration_days"],
-                "quota_bytes": values["quota_bytes"], "speed_kbps": values["speed_kbps"],
+                "quota_bytes": values["quota_bytes"],
+                "egress_bytes": values["egress_bytes"],
+                "speed_kbps": values["speed_kbps"],
                 "max_tasks": values["max_tasks"],
                 "retention_days": values["retention_days"],
                 "allowed_providers": json.dumps(values["allowed_providers"], ensure_ascii=False),
@@ -2143,6 +2158,7 @@ class App:
         return {
             "allowed_providers": allowed,
             "quota_bytes": max(0, parse_bytes(body.get("quota_bytes", existing.get("quota_bytes", 0)))),
+            "egress_bytes": max(0, parse_bytes(body.get("egress_bytes", existing.get("egress_bytes", 0)))),
             "quota_days": days,
             "speed_kbps": clamp_int(body.get("speed_kbps", existing.get("speed_kbps", 0)),
                                     0, 10_000_000, 0),
@@ -2255,6 +2271,19 @@ class App:
         for key in [k for k, v in _QR.items() if now - v.get("created", 0) > 600]:
             _QR.pop(key, None)
 
+    def _check_egress(self, need: int) -> None:
+        """Download (NAS→user) quota gate."""
+        limits = services.effective_limits(self.user)
+        quota = int(limits["egress_quota_bytes"] or 0)
+        if quota <= 0:
+            return
+        used = db.egress_bytes_cycle(self.user)
+        if used >= quota or (need > 0 and used + need > quota):
+            remain = max(0, quota - used)
+            raise ApiError(
+                f"下载容量已用完：本文件 {human_size(need)}，剩余 {human_size(remain)}。"
+                "请联系管理员或等待周期重置。", 403, "egress_exhausted")
+
     def _send_file(self, handler, task: dict, row: dict, path: Path, user: dict) -> None:
         size = path.stat().st_size
         start, end = 0, size - 1
@@ -2266,6 +2295,8 @@ class App:
                 start, end = parsed
                 status = 206
         length = max(0, end - start + 1)
+        if handler.command != "HEAD":
+            self._check_egress(length)
         handler.send_response(status)
         handler.send_header("Content-Type", row["mime"] or "application/octet-stream")
         handler.send_header("Content-Length", str(length))

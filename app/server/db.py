@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "register_mode": "invite",  # closed | invite | open
     "default_quota_bytes": 0,
     "default_quota_days": 30,  # 0 = 长期不重置
+    "default_egress_bytes": 0,  # 下载（NAS→用户）容量，0 = 不限
     "default_allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
     "default_speed_kbps": 0,
     "default_max_tasks": 2,
@@ -94,6 +95,7 @@ CREATE TABLE IF NOT EXISTS users (
     quota_period TEXT NOT NULL DEFAULT 'month',
     quota_days INTEGER NOT NULL DEFAULT 30,
     quota_anchor_at INTEGER NOT NULL DEFAULT 0,
+    egress_bytes INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     max_tasks INTEGER NOT NULL DEFAULT 2,
     retention_days INTEGER NOT NULL DEFAULT 7,
@@ -231,6 +233,7 @@ CREATE TABLE IF NOT EXISTS plans (
     price_cents INTEGER NOT NULL DEFAULT 0,
     duration_days INTEGER NOT NULL DEFAULT 30,
     quota_bytes INTEGER NOT NULL DEFAULT 0,
+    egress_bytes INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     max_tasks INTEGER NOT NULL DEFAULT 0,
     retention_days INTEGER NOT NULL DEFAULT 7,
@@ -378,9 +381,13 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("plan_quota_bytes", "INTEGER NOT NULL DEFAULT 0"),
             ("quota_days", "INTEGER NOT NULL DEFAULT 30"),
             ("quota_anchor_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("egress_bytes", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in user_cols:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
+        plan_cols = {r["name"] for r in conn.execute("PRAGMA table_info(plans)")}
+        if "egress_bytes" not in plan_cols:
+            conn.execute("ALTER TABLE plans ADD COLUMN egress_bytes INTEGER NOT NULL DEFAULT 0")
         dl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(download_logs)")}
         if "duration_ms" not in dl_cols:
             conn.execute("ALTER TABLE download_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0")
@@ -543,6 +550,16 @@ def usage_bytes_cycle(user: dict) -> int:
     with db() as conn:
         row = conn.execute(
             "SELECT COALESCE(SUM(bytes),0) AS s FROM usage_ledger "
+            "WHERE user_id=? AND created_at>=?", (user["id"], start)).fetchone()
+    return int(row["s"] or 0)
+
+
+def egress_bytes_cycle(user: dict) -> int:
+    """Bytes actually delivered from the NAS to this user in the current cycle."""
+    start = quota_cycle_start(user)
+    with db() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(bytes),0) AS s FROM download_logs "
             "WHERE user_id=? AND created_at>=?", (user["id"], start)).fetchone()
     return int(row["s"] or 0)
 
