@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.3.4
+version               = 1.4.0
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.3.4：修复任务管理里点垃圾桶没反应（被整行点击的“查看详情”拦截）、需要先点眼睛才能删除的问题；1.3.3：飞牛 P2P 原子移动。
+changelog             = 1.4.0：新增套餐与购买（套餐开关、管理员自定义容量/有效期/限速/并发/网盘）、支付宝与微信支付接入、手动支付、订单管理与到期自动恢复默认限额。

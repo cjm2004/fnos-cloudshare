@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 import db
+import payments
+import plans
 import services
 import updater
 import worker
@@ -32,7 +34,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.3.4"
+API_VERSION = "1.4.0"
 
 
 class ApiError(Exception):
@@ -509,6 +511,8 @@ class App:
             "webdav_accounts": services.webdav_accounts_for(user),
             "recent_tasks": [services.task_json(t) for t in tasks],
             "ready_count": int(count_row["n"] or 0),
+            "plans_enabled": bool(db.get_setting("plans_enabled", False)),
+            "plan": plans.plan_status(user),
             "ready_bytes": int(count_row["b"] or 0),
             "announcement": db.get_setting("announcement", ""),
         }}
@@ -1271,6 +1275,24 @@ class App:
             updates["allow_user_delete"] = bool(body["allow_user_delete"])
         if "auto_update" in body:
             updates["auto_update"] = bool(body["auto_update"])
+        for key in ("plans_enabled", "pay_manual_enabled", "pay_alipay_enabled",
+                    "pay_wxpay_enabled"):
+            if key in body:
+                updates[key] = bool(body[key])
+        for key in ("pay_currency", "pay_alipay_mode", "plan_default_days"):
+            if key in body:
+                updates[key] = str(body[key])[:32]
+        for key in ("pay_alipay_app_id", "pay_alipay_gateway", "pay_wxpay_app_id",
+                    "pay_wxpay_mch_id", "pay_notify_base"):
+            if key in body:
+                updates[key] = str(body[key] or "").strip()[:300]
+        if "pay_manual_note" in body:
+            updates["pay_manual_note"] = str(body["pay_manual_note"] or "")[:400]
+        for key in ("pay_alipay_private_key", "pay_alipay_public_key", "pay_wxpay_api_key"):
+            if key in body:
+                value = str(body[key] or "").strip()
+                if value and not value.startswith("****"):
+                    updates[key] = value[:8000]
         if "storage_root" in body:
             path = str(body["storage_root"] or "").strip()
             if path:
@@ -1324,6 +1346,306 @@ class App:
     # ------------------------------------------------------------------
     # internal helpers
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # plans & payments
+    # ------------------------------------------------------------------
+    def _pay_channels(self) -> list[str]:
+        settings = db.all_settings()
+        if not settings.get("plans_enabled"):
+            return []
+        channels = []
+        if settings.get("pay_manual_enabled", True):
+            channels.append("manual")
+        if settings.get("pay_alipay_enabled") and settings.get("pay_alipay_app_id") \
+                and settings.get("pay_alipay_private_key"):
+            channels.append("alipay")
+        if settings.get("pay_wxpay_enabled") and settings.get("pay_wxpay_app_id") \
+                and settings.get("pay_wxpay_mch_id") and settings.get("pay_wxpay_api_key"):
+            channels.append("wxpay")
+        return channels
+
+    def _notify_base(self, ctx) -> str:
+        settings = db.all_settings()
+        base = str(settings.get("pay_notify_base") or "").strip().rstrip("/")
+        if base:
+            return base
+        host = ctx["handler"].headers.get("Host") or "127.0.0.1:19021"
+        proto = ctx["handler"].headers.get("X-Forwarded-Proto") or "http"
+        return f"{proto}://{host}"
+
+    @route("GET", r"/api/plans")
+    def plan_catalog(self, ctx):
+        settings = db.all_settings()
+        if not settings.get("plans_enabled"):
+            return {"ok": True, "data": {"enabled": False, "plans": [], "channels": [],
+                                         "currency": settings.get("pay_currency", "CNY"),
+                                         "plan": plans.plan_status(self.user),
+                                         "orders": plans.user_orders(self.user["id"], 5)}}
+        rows = plans.list_plans(enabled_only=True)
+        return {"ok": True, "data": {
+            "enabled": True,
+            "plans": [plans.plan_json(r) for r in rows],
+            "channels": self._pay_channels(),
+            "currency": settings.get("pay_currency", "CNY"),
+            "manual_note": settings.get("pay_manual_note", ""),
+            "plan": plans.plan_status(self.user),
+            "usage": services.usage_summary(self.user),
+            "orders": plans.user_orders(self.user["id"], 5),
+        }}
+
+    @route("POST", r"/api/orders")
+    def create_order(self, ctx):
+        settings = db.all_settings()
+        if not settings.get("plans_enabled"):
+            raise ApiError("本站暂未开放套餐购买", 403, "plans_disabled")
+        body = ctx["body"]
+        try:
+            plan_id = int(body.get("plan_id") or 0)
+        except (TypeError, ValueError):
+            plan_id = 0
+        row = plans.get_plan(plan_id)
+        if not row or not row["enabled"]:
+            raise ApiError("套餐不存在或已下架", 404, "plan_missing")
+        channel = str(body.get("channel") or "").strip()
+        available = self._pay_channels()
+        if channel not in available:
+            raise ApiError("该支付方式暂不可用", 400, "channel_unavailable")
+        plan = plans.plan_json(row)
+        order = plans.create_order(self.user, row, channel)
+        notify_base = self._notify_base(ctx)
+        try:
+            if channel == "manual":
+                order["message"] = payments.manual_instructions(settings.get("pay_manual_note", ""))
+            elif channel == "alipay":
+                mode = str(settings.get("pay_alipay_mode") or "page")
+                order["pay_url"] = payments.alipay_pay_url(
+                    {"app_id": settings.get("pay_alipay_app_id"),
+                     "private_key": settings.get("pay_alipay_private_key"),
+                     "gateway": settings.get("pay_alipay_gateway")},
+                    order_no=order["order_no"],
+                    subject=f"{settings.get('site_name', '云盘共享')} · {plan['name']}",
+                    amount_cents=order["amount_cents"],
+                    notify_url=f"{notify_base}/api/pay/alipay/notify",
+                    return_url=f"{notify_base}/api/pay/return",
+                    mode=mode)
+                self._set_order_pay_url(order["order_no"], pay_url=order["pay_url"])
+            elif channel == "wxpay":
+                code_url = payments.wxpay_native(
+                    {"app_id": settings.get("pay_wxpay_app_id"),
+                     "mch_id": settings.get("pay_wxpay_mch_id"),
+                     "api_key": settings.get("pay_wxpay_api_key")},
+                    order_no=order["order_no"],
+                    description=f"{settings.get('site_name', '云盘共享')}-{plan['name']}",
+                    amount_cents=order["amount_cents"],
+                    notify_url=f"{notify_base}/api/pay/wxpay/notify",
+                    client_ip=ctx["ip"])
+                order["code_url"] = code_url
+                self._set_order_pay_url(order["order_no"], code_url=code_url)
+        except (payments.AlipayError, payments.WxpayError, RuntimeError) as exc:
+            plans.close_order(order["order_no"])
+            raise ApiError(f"创建支付失败：{exc}", 502, "pay_failed")
+        db.audit("order.create", f"{plan['name']} {order['channel']}", actor_id=self.user["id"],
+                 actor_name=self.user["username"], ip=ctx["ip"])
+        return {"ok": True, "data": order}
+
+    def _set_order_pay_url(self, order_no: str, pay_url: str = "", code_url: str = "") -> None:
+        with db.db() as conn:
+            if pay_url:
+                conn.execute("UPDATE orders SET pay_url=? WHERE order_no=?", (pay_url, order_no))
+            if code_url:
+                conn.execute("UPDATE orders SET code_url=? WHERE order_no=?", (code_url, order_no))
+
+    @route("GET", r"/api/orders")
+    def list_orders(self, ctx):
+        return {"ok": True, "data": plans.user_orders(self.user["id"], 20)}
+
+    @route("GET", r"/api/orders/([A-Za-z0-9]+)")
+    def order_status(self, ctx, order_no):
+        row = plans.get_order(order_no)
+        if not row or (int(row["user_id"]) != int(self.user["id"])
+                       and self.user["role"] != "admin"):
+            raise ApiError("订单不存在", 404, "not_found")
+        data = plans.order_json(row)
+        if row["status"] == "paid":
+            user = self._user_by_id(self.user["id"])
+            data["plan"] = plans.plan_status(user or self.user)
+        return {"ok": True, "data": data}
+
+    @route("POST", r"/api/pay/alipay/notify", auth=False, csrf=False)
+    def alipay_notify(self, ctx):
+        raw = self._read_raw(ctx["handler"])
+        form = {k: v[-1] for k, v in urllib.parse.parse_qs(raw.decode("utf-8", "replace"),
+                                                           keep_blank_values=True).items()}
+        settings = db.all_settings()
+        ok = payments.alipay_verify_notify(
+            {"public_key": settings.get("pay_alipay_public_key")}, form)
+        if ok:
+            plans.mark_paid(str(form.get("out_trade_no") or ""),
+                            trade_no=str(form.get("trade_no") or ""), raw=raw[:4000])
+        return self._raw_reply(ctx["handler"], "success" if ok else "fail")
+
+    @route("POST", r"/api/pay/wxpay/notify", auth=False, csrf=False)
+    def wxpay_notify(self, ctx):
+        raw = self._read_raw(ctx["handler"])
+        settings = db.all_settings()
+        ok, data = payments.wxpay_verify_notify(
+            {"api_key": settings.get("pay_wxpay_api_key")},
+            raw.decode("utf-8", "replace"))
+        if ok:
+            plans.mark_paid(str(data.get("out_trade_no") or ""),
+                            trade_no=str(data.get("transaction_id") or ""), raw=raw[:4000])
+        reply = ("<xml><return_code><![CDATA[SUCCESS]]></return_code>"
+                 "<return_msg><![CDATA[OK]]></return_msg></xml>" if ok else
+                 "<xml><return_code><![CDATA[FAIL]]></return_code></xml>")
+        return self._raw_reply(ctx["handler"], reply, ctype="application/xml; charset=utf-8")
+
+    @route("GET", r"/api/pay/return", auth=False, csrf=False)
+    def pay_return(self, ctx):
+        handler = ctx["handler"]
+        handler.send_response(302)
+        handler.send_header("Location", "/#/plans?paid=1")
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return STREAMED
+
+    @route("GET", r"/api/admin/plans", admin=True)
+    def admin_plans(self, ctx):
+        return {"ok": True, "data": [plans.plan_json(r, admin=True)
+                                     for r in plans.list_plans()]}
+
+    def _plan_from_body(self, body: dict) -> dict[str, Any]:
+        name = str(body.get("name") or "").strip()[:60]
+        if not name:
+            raise ApiError("请填写套餐名称", 400, "bad_plan")
+        try:
+            price_cents = int(round(float(body.get("price") or 0) * 100))
+        except (TypeError, ValueError):
+            raise ApiError("价格格式不正确", 400, "bad_plan")
+        if price_cents < 0:
+            raise ApiError("价格不能为负", 400, "bad_plan")
+        providers = [str(p) for p in (body.get("allowed_providers") or [])
+                     if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
+        features = [str(x).strip()[:80] for x in (body.get("features") or []) if str(x).strip()][:8]
+        return {
+            "name": name,
+            "subtitle": str(body.get("subtitle") or "").strip()[:100],
+            "price_cents": price_cents,
+            "duration_days": clamp_int(body.get("duration_days"), 0, 36500, 30),
+            "quota_bytes": max(0, parse_bytes(body.get("quota_bytes"))),
+            "speed_kbps": max(0, clamp_int(body.get("speed_kbps"), 0, 10 ** 7, 0)),
+            "max_tasks": clamp_int(body.get("max_tasks"), 0, 100, 0),
+            "retention_days": clamp_int(body.get("retention_days"), 1, 3650, 7),
+            "allowed_providers": providers,
+            "features": features,
+            "badge": str(body.get("badge") or "").strip()[:20],
+            "enabled": bool(body.get("enabled", True)),
+            "sort": clamp_int(body.get("sort"), 0, 9999, 0),
+        }
+
+    @route("POST", r"/api/admin/plans", admin=True)
+    def admin_plan_create(self, ctx):
+        values = self._plan_from_body(ctx["body"])
+        now = int(time.time())
+        with db.db() as conn:
+            cur = conn.execute(
+                "INSERT INTO plans(name,subtitle,price_cents,duration_days,quota_bytes,"
+                "speed_kbps,max_tasks,retention_days,allowed_providers,features,badge,"
+                "enabled,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (values["name"], values["subtitle"], values["price_cents"],
+                 values["duration_days"], values["quota_bytes"], values["speed_kbps"],
+                 values["max_tasks"], values["retention_days"],
+                 json.dumps(values["allowed_providers"], ensure_ascii=False),
+                 json.dumps(values["features"], ensure_ascii=False), values["badge"],
+                 int(values["enabled"]), values["sort"], now, now))
+            plan_id = cur.lastrowid
+        db.audit("plan.create", values["name"], actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": plans.plan_json(plans.get_plan(plan_id), admin=True)}
+
+    @route("PUT", r"/api/admin/plans/(\d+)", admin=True)
+    def admin_plan_update(self, ctx, plan_id):
+        if not plans.get_plan(int(plan_id)):
+            raise ApiError("套餐不存在", 404, "not_found")
+        body = ctx["body"]
+        fields: dict[str, Any] = {}
+        if len(body) == 1 and "enabled" in body:
+            fields["enabled"] = int(bool(body["enabled"]))
+        else:
+            values = self._plan_from_body(body)
+            fields = {
+                "name": values["name"], "subtitle": values["subtitle"],
+                "price_cents": values["price_cents"],
+                "duration_days": values["duration_days"],
+                "quota_bytes": values["quota_bytes"], "speed_kbps": values["speed_kbps"],
+                "max_tasks": values["max_tasks"],
+                "retention_days": values["retention_days"],
+                "allowed_providers": json.dumps(values["allowed_providers"], ensure_ascii=False),
+                "features": json.dumps(values["features"], ensure_ascii=False),
+                "badge": values["badge"], "enabled": int(values["enabled"]),
+                "sort": values["sort"],
+            }
+        fields["updated_at"] = int(time.time())
+        assignments = ", ".join(f"{k}=?" for k in fields)
+        with db.db() as conn:
+            conn.execute(f"UPDATE plans SET {assignments} WHERE id=?",
+                         (*fields.values(), int(plan_id)))
+        db.audit("plan.update", str(plan_id), actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": plans.plan_json(plans.get_plan(int(plan_id)), admin=True)}
+
+    @route("DELETE", r"/api/admin/plans/(\d+)", admin=True)
+    def admin_plan_delete(self, ctx, plan_id):
+        with db.db() as conn:
+            conn.execute("DELETE FROM plans WHERE id=?", (int(plan_id),))
+        db.audit("plan.delete", str(plan_id), actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True}
+
+    @route("GET", r"/api/admin/orders", admin=True)
+    def admin_orders(self, ctx):
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT o.*, u.username FROM orders o LEFT JOIN users u ON u.id=o.user_id "
+                "ORDER BY o.id DESC LIMIT 200").fetchall()
+        data = []
+        for r in rows:
+            item = plans.order_json(r)
+            item["username"] = r["username"] or ""
+            data.append(item)
+        return {"ok": True, "data": data}
+
+    @route("POST", r"/api/admin/orders/([A-Za-z0-9]+)/paid", admin=True)
+    def admin_order_paid(self, ctx, order_no):
+        order = plans.get_order(order_no)
+        if not order:
+            raise ApiError("订单不存在", 404, "not_found")
+        result = plans.mark_paid(order_no, trade_no="MANUAL", raw="marked by admin")
+        db.audit("order.manual_paid", order_no, actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": result}
+
+    @route("POST", r"/api/admin/orders/([A-Za-z0-9]+)/close", admin=True)
+    def admin_order_close(self, ctx, order_no):
+        plans.close_order(order_no)
+        return {"ok": True}
+
+    def _read_raw(self, handler) -> bytes:
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        return handler.rfile.read(min(length, 1024 * 1024)) if length else b""
+
+    def _raw_reply(self, handler, text: str, status: int = 200,
+                   ctype: str = "text/plain; charset=utf-8"):
+        raw = text.encode("utf-8")
+        handler.send_response(status)
+        handler.send_header("Content-Type", ctype)
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.end_headers()
+        handler.wfile.write(raw)
+        return STREAMED
+
     def _me_payload(self, user: dict) -> dict[str, Any]:
         settings = db.all_settings()
         return {
@@ -1336,6 +1658,8 @@ class App:
             "provider_meta": PROVIDER_META,
             "webdav_accounts": services.webdav_accounts_for(user),
             "allow_user_delete": bool(settings.get("allow_user_delete", True)),
+            "plans_enabled": bool(settings.get("plans_enabled", False)),
+            "plan": plans.plan_status(user),
         }
 
     def _user_by_name(self, username: str) -> dict | None:
@@ -1462,6 +1786,15 @@ class App:
         settings["storage_free"] = free
         settings["storage_effective"] = str(worker.storage_base())
         settings["version"] = API_VERSION
+        # Never expose payment secrets; only report whether they are set.
+        for key in ("pay_alipay_private_key", "pay_wxpay_api_key"):
+            value = str(settings.get(key) or "")
+            settings[f"{key}_set"] = bool(value)
+            settings[key] = "****set" if value else ""
+        public_key = str(settings.get("pay_alipay_public_key") or "")
+        settings["pay_alipay_public_key_set"] = bool(public_key)
+        if public_key:
+            settings["pay_alipay_public_key"] = "****set"
         return settings
 
     def _qr_gc(self) -> None:

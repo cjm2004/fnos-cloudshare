@@ -62,6 +62,7 @@ const ICON_PATHS = {
   key: '<circle cx="8" cy="15.5" r="3.5"/><path d="m10.5 13 8-8"/><path d="m15 8.5 2 2M17.5 6l2 2"/>',
   qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM20.5 14v2.5M14 20.5h2.5M20.5 20.5h.01"/>',
   cookie: '<path d="M20.5 12.3A8.5 8.5 0 1 1 11.7 3.5a3.5 3.5 0 0 0 4.4 4.4 3.5 3.5 0 0 0 4.4 4.4z"/><path d="M8.5 9h.01M8.5 15h.01M12.5 13h.01"/>',
+  wallet: '<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2"/>',
   server: '<rect x="3.5" y="3.5" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="14" width="17" height="6.5" rx="1.5"/><path d="M7 7h.01M7 17.3h.01M11 7h4M11 17.3h4"/>',
   chart: '<path d="M4 20V4"/><path d="M4 20h16"/><path d="M7.5 16V11M11.5 16V7M15.5 16v-3M19 16V9"/>',
   speed: '<path d="M4 18a8.5 8.5 0 1 1 16 0"/><path d="m12 14 4-4"/><path d="M4 18h3M17 18h3"/>',
@@ -499,12 +500,17 @@ function navItems() {
     { route: 'files', label: '我的文件', icon: 'folder' },
     { route: 'account', label: '账户', icon: 'user' },
   ];
+  if (state.me && state.me.plans_enabled) {
+    items.push({ route: 'plans', label: '套餐', icon: 'wallet' });
+  }
   if (state.me && state.me.role === 'admin') {
     items.push(
       { route: 'admin', label: '管理概览', icon: 'shield' },
       { route: 'accounts', label: '网盘账号', icon: 'server' },
       { route: 'users', label: '用户与限额', icon: 'users' },
       { route: 'invites', label: '邀请码', icon: 'ticket' },
+      { route: 'admin-plans', label: '套餐管理', icon: 'wallet' },
+      { route: 'admin-orders', label: '订单', icon: 'list' },
       { route: 'admin-tasks', label: '任务', icon: 'list' },
       { route: 'settings', label: '设置', icon: 'settings' },
       { route: 'logs', label: '日志', icon: 'log' },
@@ -517,8 +523,9 @@ function renderShell() {
   const me = state.me;
   if (!me) { renderAuth(); return; }
   const nav = navItems();
-  const userNav = nav.slice(0, 3);
-  const adminNav = nav.slice(3);
+  const adminStart = nav.findIndex((n) => n.route === 'admin');
+  const userNav = adminStart > 0 ? nav.slice(0, adminStart) : nav;
+  const adminNav = adminStart > 0 ? nav.slice(adminStart) : [];
   const current = state.route;
   $('#app').innerHTML = `
     <aside class="sidebar">
@@ -590,6 +597,9 @@ function router() {
   else if (route === 'admin-tasks' && isAdmin()) renderAdminTasks();
   else if (route === 'settings' && isAdmin()) renderAdminSettings();
   else if (route === 'logs' && isAdmin()) renderAdminLogs();
+  else if (route === 'plans') renderPlans();
+  else if (route === 'admin-plans' && isAdmin()) renderAdminPlans();
+  else if (route === 'admin-orders' && isAdmin()) renderAdminOrders();
   else { location.hash = '#/dashboard'; }
   setRoute(route);
 }
@@ -701,6 +711,7 @@ async function renderDashboard() {
       </div>
     </div>
     ${state.site?.announcement ? `<div class="notice info rise" style="margin-bottom:18px">${icon('info')}<div>${esc(state.site.announcement)}</div></div>` : ''}
+    ${state.me && data.plans_enabled && data.plan && data.plan.plan_id ? `<div class="mt16">${planBanner(data.plan, u)}</div>` : ''}
     <div class="hero-grid rise rise-2">
       <div class="card quota-card glow">
         <div class="quota-ring">
@@ -827,6 +838,7 @@ function renderAccount() {
           <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
             ${(me.allowed_providers || []).map((p) => providerBadge(p)).join('')}
           </div>
+          ${me.plan ? `<div class="plan-inline">${icon('wallet')}<span>${me.plan.plan_id ? `${esc(me.plan.name)} · ${esc(planExpiryText(me.plan))}` : '未开通套餐'}</span>${me.plans_enabled ? `<a class="btn btn-sm" href="#/plans">去套餐</a>` : ''}</div>` : ''}
         </div>
       </div>
       <div class="card card-pad">
@@ -1722,6 +1734,22 @@ async function renderAdminSettings() {
         <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" id="s-default-retention" value="${s.default_retention_days || 7}"></div>
         <div class="field"><label>全站限速（KB/s，0 不限）</label><input class="input" type="number" min="0" id="s-global-speed" value="${s.global_speed_kbps || 0}"><div class="hint">与用户限速取较小值。</div></div>
       </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('wallet')}套餐与支付</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">套餐功能总开关</div><div class="sr-desc">关闭后用户看不到套餐页，也不能下单；已购买的套餐继续有效。</div></div><label class="switch"><input type="checkbox" id="s-plans-enabled" ${s.plans_enabled ? 'checked' : ''}></label></div>
+        <div class="switch-row"><div><div class="sr-title">手动支付</div><div class="sr-desc">用户下单后由管理员在「订单」里确认到账并开通。</div></div><label class="switch"><input type="checkbox" id="s-pay-manual" ${s.pay_manual_enabled !== false ? 'checked' : ''}></label></div>
+        <div class="field"><label>手动支付说明</label><textarea class="textarea" id="s-manual-note" style="min-height:60px">${esc(s.pay_manual_note || '')}</textarea></div>
+        <div class="switch-row"><div><div class="sr-title">支付宝</div><div class="sr-desc">需要开放平台应用 AppID、应用私钥与支付宝公钥。</div></div><label class="switch"><input type="checkbox" id="s-pay-alipay" ${s.pay_alipay_enabled ? 'checked' : ''}></label></div>
+        <div class="field-row"><div class="field"><label>支付宝 AppID</label><input class="input" id="s-alipay-appid" value="${esc(s.pay_alipay_app_id || '')}" placeholder="2021000000000000"></div>
+          <div class="field"><label>支付场景</label><select class="select" id="s-alipay-mode"><option value="page" ${s.pay_alipay_mode === 'page' ? 'selected' : ''}>电脑网站</option><option value="wap" ${s.pay_alipay_mode === 'wap' ? 'selected' : ''}>手机网站</option></select></div></div>
+        <div class="field"><label>应用私钥（PEM 或 base64）</label><textarea class="textarea mono small" id="s-alipay-priv" style="min-height:70px" placeholder="${s.pay_alipay_private_key_set ? '已配置，留空保持不变' : 'MIIEvQIBADANBgkq...'}"></textarea></div>
+        <div class="field"><label>支付宝公钥</label><textarea class="textarea mono small" id="s-alipay-pub" style="min-height:70px" placeholder="${s.pay_alipay_public_key_set ? '已配置，留空保持不变' : 'MIIBIjANBgkq...'}"></textarea></div>
+        <div class="switch-row"><div><div class="sr-title">微信支付</div><div class="sr-desc">使用微信支付 v2 扫码（NATIVE）接口，需要 APIv2 密钥。</div></div><label class="switch"><input type="checkbox" id="s-pay-wxpay" ${s.pay_wxpay_enabled ? 'checked' : ''}></label></div>
+        <div class="field-row"><div class="field"><label>微信 AppID</label><input class="input" id="s-wx-appid" value="${esc(s.pay_wxpay_app_id || '')}" placeholder="wx0000000000000000"></div>
+          <div class="field"><label>商户号</label><input class="input" id="s-wx-mchid" value="${esc(s.pay_wxpay_mch_id || '')}" placeholder="1600000000"></div></div>
+        <div class="field"><label>APIv2 密钥</label><input class="input" id="s-wx-key" type="password" placeholder="${s.pay_wxpay_api_key_set ? '已配置，留空保持不变' : '32 位密钥'}"></div>
+        <div class="field"><label>对外域名（回调地址前缀，可选）</label><input class="input" id="s-notify-base" value="${esc(s.pay_notify_base || '')}" placeholder="https://cloud.example.com">
+          <div class="hint">留空则使用访问时的域名。支付宝/微信的异步通知必须能被公网访问。</div></div>
+      </div></div>
       <div class="card"><div class="card-head"><div class="section-title">${icon('settings')}运行</div></div><div class="card-body stack" style="gap:14px">
         <div class="field"><label>同时下载任务数</label><input class="input" type="number" min="1" max="4" id="s-workers" value="${s.worker_concurrency || 2}"><div class="hint">修改后需在 fnOS 应用中心重启“云盘共享”。</div></div>
         <div class="switch-row"><div><div class="sr-title">自动更新</div><div class="sr-desc">后台检查应用更新，自动下载、校验并原地升级，完成后自动重启，无需手动卸载。</div></div><label class="switch"><input type="checkbox" id="s-auto-update" ${s.auto_update !== false ? 'checked' : ''}></label></div>
@@ -1780,6 +1808,19 @@ async function saveSettings() {
     global_speed_kbps: Number($('#s-global-speed').value || 0),
     worker_concurrency: Number($('#s-workers').value || 2),
     auto_update: $('#s-auto-update') ? $('#s-auto-update').checked : true,
+    plans_enabled: $('#s-plans-enabled') ? $('#s-plans-enabled').checked : false,
+    pay_manual_enabled: $('#s-pay-manual') ? $('#s-pay-manual').checked : true,
+    pay_manual_note: $('#s-manual-note') ? $('#s-manual-note').value : '',
+    pay_alipay_enabled: $('#s-pay-alipay') ? $('#s-pay-alipay').checked : false,
+    pay_alipay_app_id: $('#s-alipay-appid') ? $('#s-alipay-appid').value.trim() : '',
+    pay_alipay_mode: $('#s-alipay-mode') ? $('#s-alipay-mode').value : 'page',
+    pay_alipay_private_key: $('#s-alipay-priv') ? $('#s-alipay-priv').value.trim() : '',
+    pay_alipay_public_key: $('#s-alipay-pub') ? $('#s-alipay-pub').value.trim() : '',
+    pay_wxpay_enabled: $('#s-pay-wxpay') ? $('#s-pay-wxpay').checked : false,
+    pay_wxpay_app_id: $('#s-wx-appid') ? $('#s-wx-appid').value.trim() : '',
+    pay_wxpay_mch_id: $('#s-wx-mchid') ? $('#s-wx-mchid').value.trim() : '',
+    pay_wxpay_api_key: $('#s-wx-key') ? $('#s-wx-key').value.trim() : '',
+    pay_notify_base: $('#s-notify-base') ? $('#s-notify-base').value.trim() : '',
   };
   try {
     const res = await api('/api/admin/settings', { method: 'PUT', body });
@@ -1887,6 +1928,44 @@ document.addEventListener('click', async (e) => {
   }
   const authTab = e.target.closest('[data-auth-tab]');
   if (authTab) { e.preventDefault(); renderAuth(authTab.dataset.authTab); return; }
+  const buyPlan = e.target.closest('[data-buy-plan]');
+  if (buyPlan) { e.preventDefault(); openBuyModal(buyPlan.dataset.buyPlan); return; }
+  const planAdd = e.target.closest('[data-act="plan-add"]');
+  if (planAdd) { e.preventDefault(); openPlanEditor(null); return; }
+  const planEdit = e.target.closest('[data-plan-edit]');
+  if (planEdit) {
+    const p = (state.adminPlans || []).find((x) => String(x.id) === String(planEdit.dataset.planEdit));
+    if (p) openPlanEditor(p);
+    return;
+  }
+  const planDelete = e.target.closest('[data-plan-delete]');
+  if (planDelete) {
+    const ok = await confirmAction('删除套餐', '已购买的套餐不会退款，但会影响后续购买。确定删除？');
+    if (!ok) return;
+    try { await api(`/api/admin/plans/${planDelete.dataset.planDelete}`, { method: 'DELETE' }); toast('已删除', 'success'); renderAdminPlans(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const planToggle = e.target.closest('[data-plan-toggle]');
+  if (planToggle) {
+    try { await api(`/api/admin/plans/${planToggle.dataset.planToggle}`, { method: 'PUT', body: { enabled: planToggle.checked } }); toast(planToggle.checked ? '已上架' : '已下架', 'success'); }
+    catch (err) { planToggle.checked = !planToggle.checked; toast(err.message, 'error'); }
+    return;
+  }
+  const orderPaid = e.target.closest('[data-order-paid]');
+  if (orderPaid) {
+    const ok = await confirmAction('确认到账', '确认后将为该用户开通对应套餐。');
+    if (!ok) return;
+    try { await api(`/api/admin/orders/${orderPaid.dataset.orderPaid}/paid`, { method: 'POST' }); toast('已开通', 'success'); renderAdminOrders(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const orderClose = e.target.closest('[data-order-close]');
+  if (orderClose) {
+    try { await api(`/api/admin/orders/${orderClose.dataset.orderClose}/close`, { method: 'POST' }); toast('已关闭', 'success'); renderAdminOrders(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   const taskCancel = e.target.closest('[data-task-cancel]');
   if (taskCancel) { e.preventDefault(); cancelTask(taskCancel.dataset.taskCancel); return; }
   const taskDelete = e.target.closest('[data-task-delete]');
@@ -1950,3 +2029,286 @@ document.addEventListener('keydown', (e) => {
 
 /* go */
 boot();
+
+/* ================================================================== */
+/* plans & payments                                                    */
+/* ================================================================== */
+function planExpiryText(plan) {
+  if (!plan || !plan.plan_id) return '未开通';
+  if (plan.permanent) return '长期有效';
+  const dt = new Date(plan.expires_at * 1000);
+  return `${dt.toLocaleDateString('zh-CN')} 到期 · 剩 ${plan.days_left} 天`;
+}
+
+function planBanner(plan, usage) {
+  if (!plan || !plan.plan_id) return '';
+  const remain = usage && usage.quota_bytes ? `剩余 ${esc(usage.remaining_text)}` : '下载配额不限';
+  return `<div class="card card-pad plan-banner">
+    <div class="row-between wrap">
+      <div>
+        <div class="eyebrow">MY PLAN</div>
+        <div class="plan-name">${esc(plan.name)}</div>
+        <div class="tiny muted">${esc(planExpiryText(plan))}</div>
+      </div>
+      <div class="row" style="gap:8px">
+        <span class="badge badge-accent">${icon('wallet')}${remain}</span>
+        ${state.me && state.me.plans_enabled ? `<a class="btn btn-sm" href="#/plans">套餐详情 ${icon('chevronRight')}</a>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function planFeatureList(p) {
+  const items = [];
+  if (p.quota_bytes) items.push(`下载配额 ${p.quota_label}`);
+  else items.push('下载配额不限');
+  items.push(p.speed_kbps ? `限速 ${p.speed_label}` : '不限速');
+  items.push(p.max_tasks ? `最多 ${p.max_tasks} 个并发任务` : '并发不限');
+  items.push(`缓存保留 ${p.retention_days} 天`);
+  if (p.allowed_providers && p.allowed_providers.length) {
+    items.push('可用网盘：' + p.allowed_providers.map(providerShort).join(' / '));
+  } else {
+    items.push('可用网盘：全部');
+  }
+  return items.concat(p.features || []);
+}
+
+async function renderPlans() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('套餐');
+  let d;
+  try { d = await api('/api/plans'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`;
+    return;
+  }
+  if (seq !== state.renderSeq) return;
+  if (!d.enabled) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('wallet', '本站暂未开放套餐', '管理员关闭了套餐功能。')}</div>`;
+    return;
+  }
+  const plan = d.plan || {};
+  const plans0 = d.plans || [];
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">PLANS</div><h1 class="page-title">套餐</h1>
+      <div class="page-desc">购买后立即生效；续费会在当前到期时间上顺延。</div></div></div>
+    ${plan.plan_id ? planBanner(plan, d.usage) : `<div class="notice info rise">${icon('info')}<div>你当前没有套餐，使用的是管理员设置的默认限额。购买套餐可提升配额与速度。</div></div>`}
+    <div class="plan-grid mt16">
+      ${plans0.map((p) => `<div class="card plan-card ${p.badge ? 'featured' : ''}">
+        ${p.badge ? `<span class="plan-badge">${esc(p.badge)}</span>` : ''}
+        <div class="plan-title">${esc(p.name)}</div>
+        ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
+        <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
+        <ul class="plan-features">${planFeatureList(p).map((f) => `<li>${icon('check')}<span>${esc(f)}</span></li>`).join('')}</ul>
+        <button class="btn btn-primary" data-buy-plan="${p.id}">${icon('wallet')}立即购买</button>
+      </div>`).join('') || `<div class="card card-pad">${emptyState('wallet', '暂无在售套餐', '请联系管理员。')}</div>`}
+    </div>
+    ${d.orders && d.orders.length ? `<div class="section-head mt28"><div class="section-title">${icon('list')}我的订单</div></div>
+      <div class="card card-pad">${d.orders.map((o) => `<div class="order-row">
+        <div><b>${esc(o.plan_name)}</b><div class="tiny muted">${esc(o.order_no)} · ${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</div></div>
+        <div class="row" style="gap:10px"><span class="mono">¥${esc(o.amount)}</span>
+        <span class="badge ${o.status === 'paid' ? 'badge-green' : o.status === 'closed' ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : o.status === 'closed' ? '已关闭' : '待支付'}</span></div>
+      </div>`).join('')}</div>` : ''}`;
+  state.planCatalog = d;
+}
+
+function openBuyModal(planId) {
+  const d = state.planCatalog || {};
+  const plan = (d.plans || []).find((p) => String(p.id) === String(planId));
+  if (!plan) return;
+  const channels = (d.channels || []).filter((c) => ['manual', 'alipay', 'wxpay'].includes(c));
+  const label = { manual: '联系管理员 / 手动确认', alipay: '支付宝', wxpay: '微信支付' };
+  const body = `<div class="stack" style="gap:14px">
+    <div class="card card-pad" style="background:var(--panel-2)">
+      <div class="row-between"><b>${esc(plan.name)}</b><span class="mono">¥${esc(plan.price)}</span></div>
+      <div class="tiny muted" style="margin-top:6px">${plan.duration_days ? plan.duration_days + ' 天有效期' : '长期有效'}${plan.plan_id ? ' · 续费顺延' : ''}</div>
+    </div>
+    <div class="field"><label>支付方式</label>
+      <div class="stack" style="gap:8px">
+        ${channels.map((c, i) => `<label class="pay-channel"><input type="radio" name="paych" value="${c}" ${i === 0 ? 'checked' : ''}><span>${icon(c === 'wxpay' ? 'wallet' : c === 'alipay' ? 'wallet' : 'user')}${label[c]}</span></label>`).join('')}
+        ${channels.length ? '' : '<div class="tiny" style="color:var(--rose)">当前没有可用的支付方式，请联系管理员。</div>'}
+      </div>
+    </div>
+    ${d.manual_note ? `<div class="notice info">${icon('info')}<div>${esc(d.manual_note)}</div></div>` : ''}
+  </div>`;
+  openModal({
+    title: '购买套餐', sub: esc(plan.name), body,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="buy-go" ${channels.length ? '' : 'disabled'}>${icon('check')}确认支付</button>`,
+    onMount(root) {
+      root.querySelector('#buy-go')?.addEventListener('click', async () => {
+        const channel = (root.querySelector('input[name=paych]:checked') || {}).value;
+        if (!channel) { toast('请选择支付方式', 'error'); return; }
+        const btn = root.querySelector('#buy-go'); btn.dataset.loading = 'true';
+        try {
+          const order = await api('/api/orders', { method: 'POST', body: { plan_id: plan.id, channel } });
+          if (order.pay_url) { window.open(order.pay_url, '_blank'); toast('已打开支付页面，支付完成后自动开通', 'success'); closeModal(); return; }
+          if (order.code_url) { openPayQr(order); return; }
+          openManualPay(order);
+        } catch (e) { toast(e.message, 'error'); }
+        finally { if (btn) btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
+function openManualPay(order) {
+  openModal({
+    title: '等待确认', sub: `订单 ${order.order_no}`, body: `<div class="stack" style="gap:12px">
+      <div class="row-between"><span>套餐</span><b>${esc(order.plan_name)}</b></div>
+      <div class="row-between"><span>金额</span><b class="mono">¥${esc(order.amount)}</b></div>
+      <div class="notice info">${icon('info')}<div>${esc(order.message || '请联系管理员确认付款后开通。')}</div></div>
+      <div class="tiny muted">管理员确认后套餐会自动开通，本页可稍后刷新查看。</div>
+    </div>`, foot: `<button class="btn btn-ghost" data-modal-close>关闭</button><a class="btn btn-primary" href="#/plans">刷新套餐</a>` });
+}
+
+function openPayQr(order) {
+  openModal({
+    title: '微信扫码支付', sub: `订单 ${order.order_no} · ¥${order.amount}`,
+    body: `<div class="stack" style="gap:14px;align-items:center">
+      <div id="pay-qr" class="pay-qr"></div>
+      <div class="tiny muted">请使用微信扫一扫完成支付，支付成功后自动开通。</div>
+      <div class="badge badge-amber" id="pay-state">等待支付…</div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>稍后支付</button>`,
+    onMount(root) {
+      if (window.QRCode) new QRCode(root.querySelector('#pay-qr'), { text: order.code_url, width: 190, height: 190, correctLevel: QRCode.CorrectLevel.M });
+      const timer = setInterval(async () => {
+        try {
+          const o = await api(`/api/orders/${order.order_no}`);
+          if (o.status === 'paid') {
+            clearInterval(timer);
+            const st = root.querySelector('#pay-state');
+            if (st) { st.className = 'badge badge-green'; st.textContent = '支付成功，套餐已开通'; }
+            toast('支付成功，套餐已开通', 'success');
+            await refreshMe(); setTimeout(() => { closeModal(); renderPlans(); }, 1200);
+          }
+        } catch (e) { /* keep polling */ }
+      }, 3000);
+      state.payTimer = timer;
+    },
+    onClose() { if (state.payTimer) { clearInterval(state.payTimer); state.payTimer = null; } },
+  });
+}
+
+/* ---------------- admin: plans ---------------- */
+async function renderAdminPlans() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('套餐管理');
+  let list, settings;
+  try { [list, settings] = await Promise.all([api('/api/admin/plans'), api('/api/admin/settings')]); }
+  catch (e) { $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return; }
+  if (seq !== state.renderSeq) return;
+  $('#view').innerHTML = `
+    ${adminHead('PLANS', '套餐管理', '套餐决定用户购买后获得的配额、速度、并发与可用网盘；关闭「套餐」总开关后用户看不到套餐页。',
+      `<button class="btn btn-primary" data-act="plan-add">${icon('plus')}新建套餐</button>`)}
+    ${settings.plans_enabled ? '' : `<div class="notice" style="border-color:rgba(251,191,36,.3);color:var(--amber)">${icon('alert')}<div>套餐功能当前已关闭，用户看不到套餐页。请在「设置 → 套餐与支付」中开启。</div></div>`}
+    <div class="grid g3 mt16">
+      ${list.map((p) => `<div class="card plan-card ${p.enabled ? '' : 'disabled'}">
+        ${p.badge ? `<span class="plan-badge">${esc(p.badge)}</span>` : ''}
+        <div class="row-between"><div class="plan-title">${esc(p.name)}</div>
+          <label class="switch"><input type="checkbox" data-plan-toggle="${p.id}" ${p.enabled ? 'checked' : ''}></label></div>
+        ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
+        <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
+        <ul class="plan-features">${planFeatureList(p).slice(0, 6).map((f) => `<li>${icon('check')}<span>${esc(f)}</span></li>`).join('')}</ul>
+        <div class="row" style="gap:8px">
+          <button class="btn btn-sm" data-plan-edit="${p.id}">${icon('edit')}编辑</button>
+          <button class="btn btn-sm btn-danger" data-plan-delete="${p.id}" style="margin-left:auto">${icon('trash')}</button>
+        </div>
+      </div>`).join('') || `<div class="card card-pad">${emptyState('wallet', '还没有套餐', '新建一个套餐后，用户就能在套餐页购买。')}</div>`}
+    </div>`;
+  state.adminPlans = list;
+}
+
+function openPlanEditor(plan) {
+  const p = plan || { name: '', subtitle: '', price: '0.00', duration_days: 30, quota_bytes: 0,
+    speed_kbps: 0, max_tasks: 0, retention_days: 7, allowed_providers: [], features: [],
+    badge: '', enabled: true, sort: 0 };
+  const provs = ['quark', 'baidu', 'pan123', 'baidu_fnos', 'webdav'];
+  const selected = new Set(p.allowed_providers || []);
+  const body = `<div class="stack" style="gap:14px">
+    <div class="field-row"><div class="field"><label>名称</label><input class="input" id="p-name" value="${esc(p.name)}" placeholder="例如 月度会员"></div>
+      <div class="field"><label>角标（可选）</label><input class="input" id="p-badge" value="${esc(p.badge)}" placeholder="推荐"></div></div>
+    <div class="field"><label>副标题</label><input class="input" id="p-subtitle" value="${esc(p.subtitle)}" placeholder="适合日常下载"></div>
+    <div class="field-row">
+      <div class="field"><label>价格（元）</label><input class="input" id="p-price" type="number" min="0" step="0.01" value="${esc(p.price)}"></div>
+      <div class="field"><label>有效期（天，0 = 长期）</label><input class="input" id="p-days" type="number" min="0" value="${p.duration_days}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>下载配额（GB，0 不限）</label><input class="input" id="p-quota" type="number" min="0" step="1" value="${p.quota_bytes ? Math.round(p.quota_bytes / 1073741824) : 0}"></div>
+      <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" id="p-speed" type="number" min="0" value="${p.speed_kbps}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>最大并发任务（0 不限）</label><input class="input" id="p-tasks" type="number" min="0" value="${p.max_tasks}"></div>
+      <div class="field"><label>缓存保留（天）</label><input class="input" id="p-retention" type="number" min="1" value="${p.retention_days}"></div>
+    </div>
+    <div class="field"><label>可用网盘（不选 = 沿用用户当前权限）</label>
+      <div class="row wrap" style="gap:10px">${provs.map((x) => `<label class="check"><input type="checkbox" data-prov="${x}" ${selected.has(x) ? 'checked' : ''}> ${providerLabel(x)}</label>`).join('')}</div>
+    </div>
+    <div class="field"><label>额外卖点（每行一条）</label><textarea class="textarea" id="p-features" style="min-height:70px">${esc((p.features || []).join('\n'))}</textarea></div>
+    <div class="field-row">
+      <div class="field"><label>排序（小的在前）</label><input class="input" id="p-sort" type="number" min="0" value="${p.sort}"></div>
+      <div class="field"><label>状态</label><label class="check" style="margin-top:8px"><input type="checkbox" id="p-enabled" ${p.enabled ? 'checked' : ''}> 上架</label></div>
+    </div>
+  </div>`;
+  openModal({
+    title: plan ? '编辑套餐' : '新建套餐', body, wide: true,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="p-save">${icon('check')}保存</button>`,
+    onMount(root) {
+      root.querySelector('#p-save').addEventListener('click', async () => {
+        const payload = {
+          name: root.querySelector('#p-name').value.trim(),
+          subtitle: root.querySelector('#p-subtitle').value.trim(),
+          badge: root.querySelector('#p-badge').value.trim(),
+          price: Number(root.querySelector('#p-price').value || 0),
+          duration_days: Number(root.querySelector('#p-days').value || 0),
+          quota_bytes: Math.round(Number(root.querySelector('#p-quota').value || 0) * 1073741824),
+          speed_kbps: Number(root.querySelector('#p-speed').value || 0),
+          max_tasks: Number(root.querySelector('#p-tasks').value || 0),
+          retention_days: Number(root.querySelector('#p-retention').value || 7),
+          sort: Number(root.querySelector('#p-sort').value || 0),
+          enabled: root.querySelector('#p-enabled').checked,
+          allowed_providers: Array.from(root.querySelectorAll('[data-prov]')).filter((x) => x.checked).map((x) => x.dataset.prov),
+          features: root.querySelector('#p-features').value.split('\n').map((x) => x.trim()).filter(Boolean),
+        };
+        if (!payload.name) { toast('请填写套餐名称', 'error'); return; }
+        const btn = root.querySelector('#p-save'); btn.dataset.loading = 'true';
+        try {
+          if (plan) await api(`/api/admin/plans/${plan.id}`, { method: 'PUT', body: payload });
+          else await api('/api/admin/plans', { method: 'POST', body: payload });
+          toast('已保存', 'success'); closeModal(); renderAdminPlans();
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
+/* ---------------- admin: orders ---------------- */
+async function renderAdminOrders() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('订单');
+  let list;
+  try { list = await api('/api/admin/orders'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  $('#view').innerHTML = `
+    ${adminHead('ORDERS', '订单', '手动支付（联系管理员）需要在这里确认到账；在线支付会自动回调开通。', `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>订单号</th><th>用户</th><th>套餐</th><th>金额</th><th>渠道</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+      <tbody>${list.map((o) => `<tr>
+        <td class="mono tiny">${esc(o.order_no)}</td>
+        <td>${esc(o.username || '-')}</td>
+        <td>${esc(o.plan_name)}</td>
+        <td class="mono">¥${esc(o.amount)}</td>
+        <td>${esc({ wxpay: '微信', alipay: '支付宝', manual: '手动' }[o.channel] || o.channel)}</td>
+        <td><span class="badge ${o.status === 'paid' ? 'badge-green' : o.status === 'closed' ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : o.status === 'closed' ? '已关闭' : '待支付'}</span></td>
+        <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
+        <td class="th-right"><div class="table-actions">
+          ${o.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-order-paid="${esc(o.order_no)}">确认到账</button>
+            <button class="btn btn-ghost btn-sm" data-order-close="${esc(o.order_no)}">关闭</button>` : ''}
+        </div></td></tr>`).join('') || `<tr><td colspan="8">${emptyState('inbox', '还没有订单')}</td></tr>`}</tbody>
+    </table></div></div>`;
+}

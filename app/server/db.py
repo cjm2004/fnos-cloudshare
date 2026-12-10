@@ -32,6 +32,23 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_user_delete": True,
     "max_task_bytes": 0,
     "auto_update": True,
+    # ---- plans & payments ----
+    "plans_enabled": False,
+    "pay_currency": "CNY",
+    "pay_manual_enabled": True,
+    "pay_manual_note": "请联系管理员确认付款后开通套餐。",
+    "pay_alipay_enabled": False,
+    "pay_alipay_app_id": "",
+    "pay_alipay_gateway": "https://openapi.alipay.com/gateway.do",
+    "pay_alipay_private_key": "",
+    "pay_alipay_public_key": "",
+    "pay_alipay_mode": "page",
+    "pay_wxpay_enabled": False,
+    "pay_wxpay_app_id": "",
+    "pay_wxpay_mch_id": "",
+    "pay_wxpay_api_key": "",
+    "pay_notify_base": "",
+    "plan_default_days": 30,
 }
 
 SCHEMA = """
@@ -49,7 +66,12 @@ CREATE TABLE IF NOT EXISTS users (
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     max_tasks INTEGER NOT NULL DEFAULT 2,
     retention_days INTEGER NOT NULL DEFAULT 7,
-    note TEXT NOT NULL DEFAULT ''
+    note TEXT NOT NULL DEFAULT '',
+    plan_id INTEGER NOT NULL DEFAULT 0,
+    plan_name TEXT NOT NULL DEFAULT '',
+    plan_started_at INTEGER NOT NULL DEFAULT 0,
+    plan_expires_at INTEGER NOT NULL DEFAULT 0,
+    plan_previous TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -168,6 +190,59 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT '',
+    price_cents INTEGER NOT NULL DEFAULT 0,
+    duration_days INTEGER NOT NULL DEFAULT 30,
+    quota_bytes INTEGER NOT NULL DEFAULT 0,
+    speed_kbps INTEGER NOT NULL DEFAULT 0,
+    max_tasks INTEGER NOT NULL DEFAULT 0,
+    retention_days INTEGER NOT NULL DEFAULT 7,
+    allowed_providers TEXT NOT NULL DEFAULT '[]',
+    features TEXT NOT NULL DEFAULT '[]',
+    badge TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_no TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL,
+    plan_id INTEGER NOT NULL,
+    plan_name TEXT NOT NULL DEFAULT '',
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    channel TEXT NOT NULL DEFAULT 'manual',
+    status TEXT NOT NULL DEFAULT 'pending',
+    trade_no TEXT NOT NULL DEFAULT '',
+    code_url TEXT NOT NULL DEFAULT '',
+    pay_url TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    paid_at INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    raw TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    plan_id INTEGER NOT NULL DEFAULT 0,
+    order_no TEXT NOT NULL DEFAULT '',
+    plan_name TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    snapshot TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active'
+);
+CREATE INDEX IF NOT EXISTS idx_user_plans_user ON user_plans(user_id, id DESC);
 """
 
 
@@ -196,6 +271,16 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
         conn.executescript(SCHEMA)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         # Lightweight compatible migrations for existing installations.
+        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+        for name, ddl in (
+            ("plan_id", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_name", "TEXT NOT NULL DEFAULT ''"),
+            ("plan_started_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_expires_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_previous", "TEXT NOT NULL DEFAULT '{}'"),
+        ):
+            if name not in user_cols:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
         dl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(download_logs)")}
         if "duration_ms" not in dl_cols:
             conn.execute("ALTER TABLE download_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0")

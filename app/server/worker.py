@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import db
+import plans
 from config import cfg
 from providers import ProviderError, RemoteFile, build
 from providers.base import Prepared
@@ -443,6 +444,10 @@ def cleanup_task(task_id: str) -> None:
 
 def _cleanup_loop() -> None:
     while not _STOP.wait(60):
+        try:
+            plans.sweep_expired()
+        except Exception:
+            log.warning("plan sweep failed", exc_info=True)
         try:
             now = int(time.time())
             with db.db() as conn:
