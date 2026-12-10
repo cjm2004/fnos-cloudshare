@@ -23,5 +23,12 @@ if [ "$(id -u)" = "0" ] && command -v setfacl >/dev/null 2>&1; then
     fi
 fi
 
+# Re-apply the shared P2P staging directory permissions.
+if [ "$(id -u)" = "0" ] && [ -d "/vol1/1000/下载/暂存" ]; then
+    mkdir -p "/vol1/1000/下载/暂存/CloudShare" 2>/dev/null || true
+    chown "${APP_USER}:Users" "/vol1/1000/下载/暂存/CloudShare" 2>/dev/null || true
+    chmod 2775 "/vol1/1000/下载/暂存/CloudShare" 2>/dev/null || true
+fi
+
 printf '%s 升级完成，数据库结构会在下次启动时自动迁移\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "${VAR_DIR}/logs/upgrade.log" 2>/dev/null
 exit 0

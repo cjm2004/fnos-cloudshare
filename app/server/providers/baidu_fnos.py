@@ -1,167 +1,189 @@
-"""百度网盘（飞牛 fnOS 官方应用联动）.
+"""百度网盘（飞牛官方应用 P2P 联动）.
 
-The official ``baidu.netdisk`` fnOS app keeps the OAuth access token in its
-private SQLite database.  Two conditions make the token usable here:
+This provider talks to the official ``baidu.netdisk`` fnOS application's own
+web API using an authenticated fnOS browser cookie.  The official app performs
+the transfer and hands the download to its P2P client, so downloads can use
+the fnOS/Baidu acceleration path instead of a throttled public dlink.
 
-* the fnOS package has granted this app's OS user read ACL on that database
-  (done at install/upgrade, and when the administrator enables the link);
-* the official app is logged in and refreshes the token.
-
-Only the token is read; the app's tasks, cookies, files and device data are
-never modified.  Downloads use Baidu's share API (the same ``apaas`` API the
-official app calls) rather than copying a browser cookie.
+The admin supplies the fnOS ``ost`` cookie (see the account form guide); it is
+stored encrypted by CloudShare and is only sent to the local fnOS gateway.
 """
 from __future__ import annotations
 
-import hashlib
 import json
-import sqlite3
+import os
+import re
+import shutil
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path
 from typing import Any
 
-from httpclient import HTTPError, open_stream, request
 from providers.base import Prepared, Provider, ProviderError, RemoteFile
 from util import parse_baidu_share, safe_relpath
 
-APP_ID = "116623829"                 # fnOS 百度网盘 app id
-TOKEN_DB = "/usr/local/apps/@appdata/baidu.netdisk/db/main.db"
-UA = "pan.baidu.com"
-SHARE_API = "https://pan.baidu.com/apaas/1.0/share"
-MAX_PAGE = 100
+APP_ID = "116623829"
+DEFAULT_BASE = "http://127.0.0.1:1000"
+DEFAULT_STAGING = "/vol1/1000/下载/暂存/CloudShare"
 
 
 class BaiduFnosProvider(Provider):
     type = "baidu_fnos"
-    label = "百度网盘（飞牛联动）"
+    label = "百度网盘（飞牛 P2P 联动）"
 
     def __init__(self, config: dict[str, Any]):
         super().__init__(config)
-        self._cached_login: dict[str, str] | None = None
-
-    # -- official app login ---------------------------------------------
-
-    def _read_login(self) -> dict[str, str]:
-        if self._cached_login:
-            return self._cached_login
-        try:
-            conn = sqlite3.connect(f"file:{TOKEN_DB}?mode=ro", uri=True, timeout=8)
-            conn.row_factory = sqlite3.Row
-            with conn:
-                row = conn.execute(
-                    "SELECT access_token, device_id, uk, expires_in "
-                    "FROM nas_bd_user WHERE deleted_at=0 "
-                    "ORDER BY updated_at DESC LIMIT 1"
-                ).fetchone()
-            conn.close()
-        except PermissionError:
+        self.base = str(config.get("fnos_url") or DEFAULT_BASE).strip().rstrip("/")
+        raw = str(config.get("fnos_cookie") or config.get("cookie") or "").strip()
+        if raw.lower().startswith("cookie:"):
+            raw = raw[7:].strip()
+        if raw and "=" not in raw:
+            raw = "ost=" + raw
+        self.cookie = raw
+        if not self.cookie:
             raise ProviderError(
-                "没有读取飞牛百度网盘登录态的权限。请重新安装/升级云盘共享，"
-                "或在应用中重新启用百度联动。", "permission")
-        except sqlite3.Error as exc:
-            raise ProviderError(f"无法读取飞牛百度网盘登录态: {exc}", "no_app") from exc
-        if not row:
-            raise ProviderError("飞牛百度网盘应用尚未登录，请先打开百度网盘应用完成登录", "auth")
-        data = {k: str(row[k] or "") for k in row.keys()}
-        if not data.get("access_token"):
-            raise ProviderError("飞牛百度网盘登录态为空，请重新登录百度网盘应用", "auth")
-        expires = int(data.get("expires_in") or 0)
-        if expires and expires < int(time.time() * 1000) - 60_000:
-            raise ProviderError("飞牛百度网盘登录态已过期，请打开百度网盘应用刷新后重试", "auth")
-        self._cached_login = data
-        return data
+                "请填写飞牛 fnOS 登录 Cookie（至少包含 ost）。"
+                "在飞牛网页登录后打开百度网盘应用，从浏览器开发者工具复制 Cookie。",
+                "bad_config")
+        staging = str(config.get("fnos_download_dir") or DEFAULT_STAGING).strip()
+        # Migrate the legacy default (a shared user folder that the package
+        # user cannot write to) to the dedicated subdirectory.
+        if staging.rstrip("/") == "/vol1/1000/下载/暂存":
+            staging = DEFAULT_STAGING
+        self.staging_root = staging
+        self._user: dict[str, Any] | None = None
 
-    def _token(self) -> str:
-        return self._read_login()["access_token"]
-
-    # -- low level -------------------------------------------------------
+    # -- local fnOS gateway ---------------------------------------------
 
     @staticmethod
-    def _multipart(fields: dict[str, str]) -> tuple[str, bytes]:
+    def _multipart(fields: dict[str, Any]) -> tuple[str, bytes]:
         boundary = "----CloudShare" + uuid.uuid4().hex
         chunks: list[bytes] = []
         for key, value in fields.items():
             chunks.append(
                 f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n"
-                f"{value}\r\n".encode("utf-8")
-            )
+                f"{value}\r\n".encode("utf-8"))
         chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
         return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
 
-    def _post_share(self, action: str, params: dict[str, str],
-                    fields: dict[str, str]) -> dict[str, Any]:
-        login = self._read_login()
-        query = {
-            "product": "netdisk",
-            "appid": APP_ID,
-            "access_token": login["access_token"],
-            **params,
+    def _call(self, path: str, method: str = "GET",
+              params: dict[str, Any] | None = None,
+              fields: dict[str, Any] | None = None,
+              payload: dict[str, Any] | None = None,
+              timeout: int = 60) -> dict[str, Any]:
+        url = self.base + "/app-baidu-netdisk/api/v1" + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        headers = {
+            "Cookie": self.cookie,
+            "User-Agent": "CloudShare-BaiduFnos/1.0",
+            "Accept": "application/json, text/plain, */*",
         }
-        url = SHARE_API + "/" + action + "?" + urllib.parse.urlencode(query)
-        ctype, body = self._multipart(fields)
-        req = urllib.request.Request(url, data=body, method="POST",
-                                     headers={"Content-Type": ctype,
-                                              "User-Agent": UA})
+        body = None
+        if fields is not None:
+            ctype, body = self._multipart(fields)
+            headers["Content-Type"] = ctype
+        elif payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read(8 * 1024 * 1024)
         except urllib.error.HTTPError as exc:
-            raw = exc.read(16 * 1024)
+            raw = exc.read(64 * 1024)
             try:
                 data = json.loads(raw.decode("utf-8", "replace"))
-                msg = data.get("show_msg") or data.get("errmsg") or f"HTTP {exc.code}"
+                msg = data.get("msg") or data.get("show_msg") or f"HTTP {exc.code}"
             except Exception:
                 msg = f"HTTP {exc.code}"
-            raise ProviderError(f"百度网盘请求失败: {msg}", "http") from exc
+            raise ProviderError(f"飞牛百度网盘接口失败: {msg}", "http") from exc
         except Exception as exc:
-            raise ProviderError(f"百度网盘请求失败: {exc}", "http") from exc
+            raise ProviderError(f"无法连接飞牛百度网盘应用: {exc}", "http") from exc
         try:
             data = json.loads(raw.decode("utf-8", "replace"))
         except Exception as exc:
-            raise ProviderError("百度网盘返回了无法解析的响应", "bad_response") from exc
-        errno = data.get("errno")
-        if errno not in (0, "0", None):
-            msg = str(data.get("show_msg") or data.get("errmsg") or "请求失败")
-            code = "passcode" if errno in (13003, -9) else "api"
-            raise ProviderError(f"百度网盘错误 {errno}: {msg}", code)
+            raise ProviderError("飞牛百度网盘应用返回了无法解析的响应", "bad_response") from exc
+        if path == "/user/info":
+            if data.get("code") not in (0, "0"):
+                raise ProviderError(
+                    "飞牛登录态无效或已过期，请重新复制 fnOS Cookie。", "auth")
+            return data
+        if "errno" in data and data.get("errno") not in (0, "0", None):
+            msg = data.get("show_msg") or data.get("errmsg") or "请求失败"
+            code = "passcode" if data.get("errno") in (13003, -9) else "api"
+            raise ProviderError(f"百度网盘错误 {data.get('errno')}: {msg}", code)
+        if data.get("code") not in (0, "0", None):
+            raise ProviderError(str(data.get("msg") or "飞牛应用请求失败"), "api")
         return data
 
-    def _verify(self, short_url: str, pwd: str) -> str:
+    def _user_info(self) -> dict[str, Any]:
+        if self._user:
+            return self._user
+        data = self._call("/user/info")
+        info = data.get("data") or {}
+        if not info.get("uk"):
+            raise ProviderError("飞牛百度网盘应用未返回账号信息", "auth")
+        self._user = info
+        return info
+
+    # -- official app share/download ------------------------------------
+
+    def test(self) -> dict[str, Any]:
+        info = self._user_info()
+        nas = self._call("/p/rest/2.0/xpan/nas", params={"method": "uinfo", "vip_version": "v2"})
+        nick = str(nas.get("baidu_name") or nas.get("netdisk_name") or "百度网盘账号")
         try:
-            data = self._post_share("verify", {"short_url": short_url}, {"pwd": pwd})
-        except ProviderError as exc:
-            if "提取码" in str(exc) or "pwd" in str(exc).lower():
-                raise ProviderError("百度网盘分享提取码错误或缺失", "passcode") from exc
-            raise
+            quota = self._call("/p/api/quota", params={"checkfree": 1, "checkexpire": 1})
+        except Exception:
+            quota = {}
+        total = int(quota.get("total") or 0)
+        used = int(quota.get("used") or 0)
+        return {"nickname": nick,
+                "detail": {"nickname": nick, "uk": str(info.get("uk")),
+                           "source": "飞牛百度网盘 P2P", "vip": "飞牛会员"},
+                "capacity": {"total": total, "used": used} if total else None}
+
+    def _share_verify(self, short_url: str, pwd: str) -> str:
+        info = self._user_info()
+        data = self._call("/p/apaas/1.0/share/verify",
+                          method="POST",
+                          params={"short_url": short_url, "appid": APP_ID, "product": "netdisk"},
+                          fields={"pwd": pwd})
         spwd = str((data.get("data") or {}).get("spwd") or "")
         if not spwd:
             raise ProviderError("百度网盘提取码验证失败", "passcode")
         return spwd
 
-    def _list(self, short_url: str, spwd: str, directory: str) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        page = 1
-        while page <= 20:
-            data = self._post_share("list", {"short_url": short_url}, {
-                "spwd": spwd, "dir": directory, "page": str(page),
-                "page_size": str(MAX_PAGE), "order_by": "name", "desc_order": "0",
-            })
-            block = data.get("data") or {}
-            rows = block.get("list") or []
-            out.extend(rows)
-            if len(rows) < MAX_PAGE:
-                break
-            page += 1
-        return out
+    def _share_list(self, short_url: str, spwd: str, directory: str = "/") -> list[dict[str, Any]]:
+        data = self._call("/p/apaas/1.0/share/list",
+                          method="POST",
+                          params={"short_url": short_url, "appid": APP_ID, "product": "netdisk"},
+                          fields={"spwd": spwd, "dir": directory,
+                                  "page": 1, "page_size": 100,
+                                  "order_by": "name", "desc_order": 0})
+        return list((data.get("data") or {}).get("list") or [])
 
-    def _walk(self, short_url: str, spwd: str, directory: str, prefix: str,
-              out: list[RemoteFile], depth: int = 0) -> None:
+    def _share_info(self, short_url: str, spwd: str) -> dict[str, Any]:
+        try:
+            data = self._call("/p/apaas/1.0/share/info",
+                              method="POST",
+                              params={"short_url": short_url, "appid": APP_ID, "product": "netdisk"},
+                              fields={"spwd": spwd})
+            return data.get("data") or {}
+        except ProviderError:
+            return {}
+
+    def _share_tree(self, short_url: str, spwd: str, directory: str = "/",
+                    prefix: str = "", out: list[dict[str, Any]] | None = None,
+                    depth: int = 0) -> list[dict[str, Any]]:
+        out = out if out is not None else []
         if depth > 20:
-            return
-        for item in self._list(short_url, spwd, directory):
+            return out
+        for item in self._share_list(short_url, spwd, directory):
             name = str(item.get("server_filename") or "").strip()
             if not name:
                 continue
@@ -169,119 +191,171 @@ class BaiduFnosProvider(Provider):
             if not rel:
                 continue
             if int(item.get("isdir") or 0) == 1:
-                self._walk(short_url, spwd, str(item.get("path") or (directory.rstrip("/") + "/" + name)),
-                           rel, out, depth + 1)
+                self._share_tree(short_url, spwd, str(item.get("path") or (directory.rstrip("/") + "/" + name)),
+                                 rel, out, depth + 1)
             else:
-                out.append(RemoteFile(
-                    relpath=rel, size=int(item.get("size") or 0),
-                    file_id=str(item.get("fsid") or ""),
-                    remote_path=str(item.get("path") or ""),
-                    extra={"short_url": short_url, "spwd": spwd,
-                           "md5": str(item.get("md5") or "")},
-                ))
+                out.append({**item, "relpath": rel,
+                            "size": int(item.get("size") or 0)})
+        return out
 
-    # -- interface -------------------------------------------------------
+    def _transfer(self, short_url: str, spwd: str, fsids: list[str], device_id: str) -> list[str]:
+        data = self._call("/p/apaas/1.0/share/transfer",
+                          method="POST",
+                          params={"short_url": short_url, "device_id": device_id,
+                                  "appid": APP_ID, "product": "netdisk"},
+                          fields={"spwd": spwd,
+                                  "fsid_list": json.dumps(fsids, separators=(",", ":")),
+                                  "to_path": "/我的资源", "async": 2, "ondup": "newcopy"},
+                          timeout=90)
+        task_id = str((data.get("data") or {}).get("task_id") or "")
+        if not task_id:
+            raise ProviderError("官方 App 没有返回转存任务 ID", "api")
+        deadline = time.time() + 300
+        last: dict[str, Any] = {}
+        while time.time() < deadline:
+            q = self._call("/p/apaas/1.0/share/taskquery",
+                           params={"appid": APP_ID, "task_id": task_id})
+            last = q.get("data") or {}
+            if str(last.get("status")) == "success":
+                out = []
+                for row in (last.get("desc") or {}).get("list") or []:
+                    if row.get("to_fs_id"):
+                        out.append(str(row["to_fs_id"]))
+                if out:
+                    return out
+                raise ProviderError("官方 App 转存成功但没有返回文件 ID", "api")
+            time.sleep(1.5)
+        raise ProviderError(f"官方 App 转存超时: {last.get('status') or ''}", "timeout")
 
-    def test(self) -> dict[str, Any]:
-        login = self._read_login()
-        try:
-            resp = request(
-                "https://pan.baidu.com/rest/2.0/xpan/nas",
-                params={"method": "uinfo", "access_token": login["access_token"]},
-                headers={"User-Agent": UA}, timeout=30,
-            )
-            data = resp.json()
-        except HTTPError as exc:
-            raise ProviderError(f"百度网盘登录态验证失败: HTTP {exc.status}", "auth") from exc
-        if data.get("errno") not in (0, None):
-            raise ProviderError(f"百度网盘登录态无效: {data.get('errmsg') or data.get('errno')}", "auth")
-        nick = str(data.get("baidu_name") or data.get("netdisk_name") or "百度网盘账号")
-        return {"nickname": nick,
-                "detail": {"nickname": nick, "uk": str(login.get("uk") or ""),
-                           "source": "飞牛百度网盘应用"},
-                "capacity": None}
+    def _download_to_nas(self, target: Path, fsids: list[str]) -> None:
+        numeric = []
+        for fsid in fsids:
+            try:
+                numeric.append(int(fsid))
+            except (TypeError, ValueError):
+                continue
+        if not numeric:
+            raise ProviderError("官方 App 没有可下载的文件 ID", "empty")
+        data = self._call("/fileTask/downloadToNas", method="POST",
+                          payload={"targetPath": str(target), "fsIds": numeric, "rtype": 1},
+                          timeout=60)
+        if data.get("code") not in (0, "0", None):
+            raise ProviderError(str(data.get("msg") or "官方 App 创建下载任务失败"), "api")
 
     def prepare(self, source: str, passcode: str, task_id: str,
                 progress=None) -> Prepared:
         short_url, url_pwd, _ = parse_baidu_share(source)
         if not short_url:
-            raise ProviderError("无法识别百度网盘分享链接，请粘贴 https://pan.baidu.com/s/... 格式",
-                                "bad_source")
+            raise ProviderError("无法识别百度网盘分享链接", "bad_source")
         pwd = passcode or url_pwd
-        self._tick(progress, "正在验证百度网盘分享…")
-        if pwd:
-            spwd = self._verify(short_url, pwd)
-        else:
-            # Public shares have no password.  Some still return a spwd from
-            # the verify endpoint; if not, the list endpoint accepts empty.
-            try:
-                spwd = self._verify(short_url, "")
-            except ProviderError:
-                spwd = ""
-        self._tick(progress, "正在读取百度网盘分享文件…")
-        files: list[RemoteFile] = []
-        self._walk(short_url, spwd, "/", "", files)
-        if not files:
+        self._tick(progress, "正在通过飞牛百度网盘验证分享…")
+        spwd = self._share_verify(short_url, pwd)
+        self._tick(progress, "正在读取分享文件…")
+        tree = self._share_tree(short_url, spwd)
+        roots = self._share_list(short_url, spwd, "/")
+        if not tree or not roots:
             raise ProviderError("百度网盘分享为空或已失效", "empty")
-        title = files[0].relpath.split("/", 1)[0]
-        if len(files) == 1:
-            title = files[0].relpath.rsplit("/", 1)[-1]
-        return Prepared(title=(title.strip()[:100] or f"百度分享 {short_url[:6]}"),
-                        files=files, remote_tmp="", meta={"short_url": short_url})
-
-    def _download_url(self, remote: RemoteFile) -> str:
-        login = self._read_login()
-        extra = remote.extra or {}
-        short_url = str(extra.get("short_url") or "")
-        spwd = str(extra.get("spwd") or "")
-        fsid = str(remote.file_id or "")
-        timestamp = str(int(time.time()))
-        sign = hashlib.sha256(
-            f"{APP_ID}-{short_url}-{fsid}-{timestamp}".encode("utf-8")
-        ).hexdigest()
-        query = {
-            "appid": APP_ID, "short_url": short_url,
-            "access_token": login["access_token"], "product": "netdisk",
-            "sign": sign,
-        }
-        form = urllib.parse.urlencode({
-            "spwd": spwd,
-            "fsid_list": json.dumps([fsid], separators=(",", ":")),
-            "timestamp": timestamp,
-        }).encode("utf-8")
-        url = SHARE_API + "/download?" + urllib.parse.urlencode(query)
-        req = urllib.request.Request(
-            url, data=form, method="POST",
-            headers={"Content-Type": "application/x-www-form-urlencoded",
-                     "User-Agent": UA},
-        )
+        total = sum(int(x.get("size") or 0) for x in tree)
+        title = str(roots[0].get("server_filename") or "百度网盘分享")[:100]
+        info = self._share_info(short_url, spwd)
+        share_uk = str((info.get("link_info") or {}).get("share_uk") or "")
+        my_uk = str(self._user_info().get("uk") or "")
+        fsids = [str(x.get("fsid")) for x in roots if x.get("fsid")]
+        if not fsids:
+            raise ProviderError("分享中没有可下载的文件", "empty")
+        if share_uk and my_uk and share_uk != my_uk:
+            self._tick(progress, "正在转存到百度网盘…")
+            fsids = self._transfer(short_url, spwd, fsids, str(self._user_info().get("deviceId") or ""))
+        else:
+            self._tick(progress, "自己的分享，直接交给飞牛百度网盘下载…")
+        target = Path(self.staging_root) / f"cloudshare-{task_id[:12]}"
+        # The official app rejects app-owned paths and creates directories as
+        # the NAS user, which CloudShare then cannot delete.  Create the task
+        # directory here with group/other write so both users can work in it.
         try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                data = json.loads(resp.read(256 * 1024).decode("utf-8", "replace"))
-        except urllib.error.HTTPError as exc:
-            raise ProviderError(f"百度网盘获取下载地址失败: HTTP {exc.code}", "http") from exc
-        except Exception as exc:
-            raise ProviderError(f"百度网盘获取下载地址失败: {exc}", "http") from exc
-        if data.get("errno") not in (0, None):
+            target.mkdir(parents=True, exist_ok=True)
+            os.chmod(target, 0o777)
+            os.chmod(target.parent, 0o2775 if target.parent.is_dir() else 0o775)
+        except OSError as exc:
             raise ProviderError(
-                f"百度网盘下载失败 {data.get('errno')}: "
-                f"{data.get('show_msg') or data.get('errmsg') or '请求失败'}", "api")
-        dlink = str((data.get("data") or {}).get("dlink") or "")
-        if not dlink:
-            raise ProviderError("百度网盘未返回下载地址", "api")
-        return dlink
+                f"无法创建临时下载目录 {target}：{exc}。请在应用中心重启/重装一次"
+                "云盘共享以重建目录权限，或把临时下载目录改为可写路径。", "staging") from exc
+        self._tick(progress, "正在创建飞牛百度网盘 P2P 下载任务…", 0, total)
+        self._download_to_nas(target, fsids)
+        deadline = time.time() + 3600
+        stable_at = 0.0
+        last_total = -1
+        files: list[Path] = []
+        started_at = time.time()
+        while time.time() < deadline:
+            time.sleep(2)
+            files = [p for p in target.rglob("*") if p.is_file()] if target.exists() else []
+            done = sum(p.stat().st_size for p in files)
+            elapsed = time.time() - started_at
+            if done:
+                speed = done / max(1.0, elapsed)
+                self._tick(
+                    progress,
+                    f"飞牛百度网盘 P2P 下载中 {done * 100 // max(1, total)}%"
+                    f"（{done / 1048576:.1f}/{total / 1048576:.1f} MB，"
+                    f"{speed / 1048576:.2f} MB/s）",
+                    done, total)
+            elif elapsed < 90:
+                self._tick(progress, "已提交飞牛百度网盘，等待 P2P 引擎开始下载…", 0, total)
+            else:
+                self._tick(progress, "P2P 引擎仍未开始传输，请检查飞牛百度网盘 App 的传输列表",
+                           0, total)
+            if total and done >= total:
+                if done == last_total:
+                    stable_at += 2
+                else:
+                    stable_at = 0
+                if stable_at >= 2:
+                    break
+            last_total = done
+        else:
+            raise ProviderError("飞牛百度网盘 P2P 下载超时", "timeout")
+        if not files:
+            raise ProviderError("飞牛百度网盘没有下载到文件", "empty")
+        # Build paths relative to the target root.  The official app can add
+        # a folder level for transferred shares; keep its actual structure.
+        remote_files: list[RemoteFile] = []
+        for path in files:
+            rel = safe_relpath(str(path.relative_to(target)), "")
+            if not rel:
+                continue
+            remote_files.append(RemoteFile(
+                relpath=rel, size=path.stat().st_size,
+                remote_path=str(path), file_id=str(path),
+                extra={"local_path": str(path)},
+            ))
+        if not remote_files:
+            raise ProviderError("飞牛百度网盘下载目录为空", "empty")
+        return Prepared(title=title, files=remote_files, remote_tmp=str(target),
+                        meta={"target": str(target)})
 
     def open(self, remote: RemoteFile, offset: int = 0):
-        url = self._download_url(remote)
-        headers = {"User-Agent": UA, "Referer": "https://pan.baidu.com/"}
-        if offset > 0:
-            headers["Range"] = f"bytes={offset}-"
-        stream = open_stream(url, headers=headers, timeout=120)
-        if offset > 0 and stream.status == 200:
-            skipped = 0
-            while skipped < offset:
-                chunk = stream.read(min(256 * 1024, offset - skipped))
-                if not chunk:
-                    break
-                skipped += len(chunk)
-        return stream
+        path = str((remote.extra or {}).get("local_path") or remote.remote_path)
+        fh = open(path, "rb")
+        if offset:
+            fh.seek(offset)
+        return fh
+
+    def cleanup(self, prepared: Prepared) -> None:
+        target = (prepared.meta or {}).get("target") or prepared.remote_tmp
+        if not target:
+            return
+        path = Path(str(target))
+        # Files may be owned by the NAS user that the official app runs as.
+        try:
+            for child in path.rglob("*"):
+                if child.is_file():
+                    try:
+                        os.chmod(child, 0o666)
+                    except OSError:
+                        pass
+            shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=True)

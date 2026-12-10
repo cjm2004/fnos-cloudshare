@@ -32,7 +32,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.2.2"
+API_VERSION = "1.3.1"
 
 
 class ApiError(Exception):
@@ -835,7 +835,8 @@ class App:
         if "enabled" in body:
             fields["enabled"] = 1 if body.get("enabled") else 0
         new_config = None
-        if any(k in body for k in ("cookie", "cookies", "url", "username", "password", "root")):
+        if any(k in body for k in ("cookie", "cookies", "url", "username", "password", "root",
+                                   "fnos_cookie", "fnos_url", "fnos_download_dir")):
             new_config = self._account_config_from_body(account["type"], body,
                                                         existing=services.decrypt_config(account))
             info = self._test_account(account["type"], new_config)
@@ -1398,7 +1399,17 @@ class App:
                                   existing: dict | None = None) -> dict[str, Any]:
         existing = existing or {}
         if account_type == "baidu_fnos":
-            return {}
+            cookie = str(body.get("fnos_cookie") or body.get("cookie")
+                         or existing.get("fnos_cookie") or "").strip()
+            if not cookie:
+                raise ApiError("请填写飞牛 fnOS 登录 Cookie", 400, "bad_config")
+            return {
+                "fnos_url": str(body.get("fnos_url") or existing.get("fnos_url")
+                                or "http://127.0.0.1:1000").strip().rstrip("/"),
+                "fnos_cookie": cookie,
+                "fnos_download_dir": str(body.get("fnos_download_dir") or existing.get("fnos_download_dir")
+                                         or "/vol1/1000/下载/暂存").strip(),
+            }
         if account_type == "pan123":
             username = str(body.get("username") or existing.get("username", "")).strip()
             password = str(body.get("password") or existing.get("password", ""))

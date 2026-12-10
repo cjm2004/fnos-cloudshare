@@ -62,6 +62,50 @@ NAS 下载到本地 storage/tasks/<task>（断点续传、进度、失败重试�
 
 ---
 
+## 百度网盘飞牛 P2P
+
+「百度网盘（飞牛 P2P）」账号不是走百度直链，而是把分享交给飞牛官方「百度网盘」App 下载，由它调用本机 P2P 引擎，因此可以走飞牛会员的加速通道。
+
+### 管理员配置
+
+1. 在电脑浏览器登录飞牛 fnOS 网页（`http://<NAS>:1000`）。
+2. 打开「百度网盘」应用，确认已经登录百度账号。
+3. 按 `F12` → **Application / 应用 → Cookies**，找到 `ost`，复制它的值。
+4. 回到 CloudShare：**管理 → 网盘账号 → 添加账号 → 百度网盘（飞牛 P2P）**。
+5. 填写：
+   - **飞牛地址**：`http://127.0.0.1:1000`
+   - **fnOS Cookie**：`ost=......`
+   - **临时下载目录**：`/vol1/1000/下载/暂存/CloudShare`（安装脚本会自动创建并授权）
+6. 保存并「测试」，状态正常后给用户开启该网盘权限。
+
+Cookie 会加密保存在 SQLite，只发往本机飞牛网关。Cookie 失效后重新复制一次即可；建议定期轮换。
+
+### 工作方式
+
+```text
+用户提交百度分享
+      │
+      ▼
+CloudShare 调用官方百度网盘 App 接口
+      │  ① 验证分享 → ② 读取文件 → ③ 转存（他人分享）
+      ▼
+官方 App 创建「下载至 NAS」任务
+      │  P2P 引擎下载到 /vol1/1000/下载/暂存/CloudShare/cloudshare-<id>
+      ▼
+CloudShare 复制到任务缓存 → 删除临时目录 → 按配额/限速提供网页下载
+```
+
+### 速度说明
+
+实测（23 MB、10 个文件）：
+
+| 方式 | 速度 |
+| --- | --- |
+| 百度普通直链（旧方案） | 约 0.08 MB/s |
+| 飞牛 P2P（新方案） | 传输阶段约 2–3 MB/s，整任务均值 0.6–0.8 MB/s |
+
+P2P 引擎每次任务有约 20–30 秒连接/排队准备时间，小文件会显得慢；文件越大越接近 2–3 MB/s。速度仍取决于飞牛会员权益与资源热度，CloudShare 不做额外加速。
+
 ## 自动更新
 
 应用接入本机「应用更新管理器」（`fnos-update-manager`）：
@@ -71,20 +115,22 @@ NAS 下载到本地 storage/tasks/<task>（断点续传、进度、失败重试�
 - 通过更新管理器原地升级，不要求用户手动下载 FPK 或手动卸载
 - 升级完成后自动重启 CloudShare
 
+安装或升级 CloudShare 时会自动给「应用更新管理器」补上 `cloudshare` 安装接口（补丁在 `app/server/patch_updater.py`，源文件在 `updater-integration/`）。更新管理器自身升级会覆盖它的 `main.py`，重新安装/升级一次 CloudShare 即可恢复。
+
 设置 → 运行 → 可以开关「自动更新」，并查看当前是否最新版本。版本发布源同时支持 NAS 文件线路、备用域名和 GitHub Release；更新界面不展示原始域名。
 
 ## 安装
 
 ### 方式一：应用中心手动安装
 
-1. 在 fnOS 应用中心 → 手动安装，选择 `cloudshare-1.2.2.fpk`。
+1. 在 fnOS 应用中心 → 手动安装，选择 `cloudshare-1.3.2.fpk`。
 2. 安装向导里设置管理员用户名、密码（建议至少 8 位）和站点名称。
 3. 安装完成后从桌面图标打开「云盘共享」。
 
 ### 方式二：命令行
 
 ```bash
-sudo appcenter-cli install-fpk cloudshare-1.2.2.fpk
+sudo appcenter-cli install-fpk cloudshare-1.3.2.fpk
 sudo appcenter-cli start cloudshare
 ```
 

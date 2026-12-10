@@ -149,11 +149,11 @@ function periodText(p) {
 }
 function providerLabel(p) {
   return { quark: '夸克网盘', baidu: '百度网盘', webdav: 'WebDAV',
-    pan123: '123 云盘', baidu_fnos: '百度网盘（飞牛联动）' }[p] || p;
+    pan123: '123 云盘', baidu_fnos: '百度网盘（飞牛 P2P）' }[p] || p;
 }
 function providerShort(p) {
   return { quark: '夸克', baidu: '百度', webdav: 'WebDAV',
-    pan123: '123', baidu_fnos: '百度联动' }[p] || p;
+    pan123: '123', baidu_fnos: '百度P2P' }[p] || p;
 }
 function providerAccent(p) {
   return { quark: 'color-quark', baidu: 'color-baidu', pan123: 'color-pan123',
@@ -1326,7 +1326,7 @@ function openAccountModal(account = null) {
     ${!isEdit ? `<div class="provider-select" id="acc-type-select">
       ${['quark', 'baidu', 'baidu_fnos', 'pan123', 'webdav'].map((p) => `<button class="provider-option ${p === type ? 'active' : ''}" data-acc-type="${p}">
         <span class="po-dot ${providerAccent(p)}">${icon(p === 'webdav' ? 'server' : p === 'baidu_fnos' ? 'link' : 'cloud')}</span>
-        <span><b>${providerLabel(p)}</b><span>${p === 'webdav' ? '地址 + 账号密码' : p === 'baidu_fnos' ? '复用飞牛应用登录' : p === 'pan123' ? '账号 + 密码' : '扫码或 Cookie'}</span></span></button>`).join('')}
+        <span><b>${providerLabel(p)}</b><span>${p === 'webdav' ? '地址 + 账号密码' : p === 'baidu_fnos' ? 'Cookie + P2P 下载' : p === 'pan123' ? '账号 + 密码' : '扫码或 Cookie'}</span></span></button>`).join('')}
     </div>` : ''}
     <div class="field mt16"><label>显示名称</label><input class="input" id="acc-name" placeholder="例如 我的夸克会员" value="${esc(account?.name || '')}"></div>
     <div id="acc-config" class="mt16"></div>`;
@@ -1355,9 +1355,17 @@ function openAccountModal(account = null) {
             <div class="hint">账号仅用于获取分享下载直链。用户提交 123 分享链接后，由 NAS 直接下载，不会转存到你的 123 网盘。</div>
           </div>`;
         } else if (type === 'baidu_fnos') {
+          const ed = account?.editable || {};
           box.innerHTML = `<div class="stack" style="gap:12px">
-            <div class="notice info">${icon('link')}<div><b>复用飞牛官方百度网盘应用。</b>请先在飞牛应用中心安装并登录「百度网盘」，云盘共享会读取它的登录态，不需要再扫码或填 Cookie。</div></div>
-            <div class="hint">如果测试提示没有读取权限，请在应用中心重新安装/升级一次云盘共享，或升级本应用以刷新只读授权。你的百度网盘文件不会被修改。</div>
+            <div class="notice info">${icon('link')}<div><b>使用飞牛官方百度网盘 App 的 P2P 下载。</b>需要填写飞牛 fnOS 登录 Cookie，不是百度网盘 Cookie。</div></div>
+            <div class="field"><label>飞牛地址</label><input class="input" id="acc-fnos-url" value="${esc(ed.fnos_url || 'http://127.0.0.1:1000')}" placeholder="http://127.0.0.1:1000"></div>
+            <div class="field"><label>fnOS Cookie</label><textarea class="textarea" id="acc-fnos-cookie" placeholder="${ed.has_cookie ? '已保存，留空保持不变' : '复制浏览器 Cookie，例如 ost=...'}">${isEdit ? '' : ''}</textarea>
+              <div class="hint">登录飞牛 NAS 网页后打开「百度网盘」应用 → F12 → Application/存储 → Cookies → 复制 <code class="inline-code">ost</code> 的值，粘贴为 <code class="inline-code">ost=...</code>。Cookie 会加密保存。</div>
+            </div>
+            <div class="field"><label>临时下载目录</label><input class="input" id="acc-fnos-dir" value="${esc(ed.fnos_download_dir || '/vol1/1000/下载/暂存/CloudShare')}" placeholder="/vol1/1000/下载/暂存/CloudShare">
+              <div class="hint">官方百度网盘 App 会把文件下载到这里，CloudShare 再复制到任务缓存。必须是飞牛用户文件空间里的目录，默认 /vol1/1000/下载/暂存/CloudShare 由安装脚本自动创建并授权。</div>
+            </div>
+            <div class="notice">${icon('shield')}<div>只填写 fnOS Cookie，不要填百度账号密码。Cookie 失效后重新复制即可；建议使用临时账号或定期更换。</div></div>
           </div>`;
         } else {
           box.innerHTML = `<div class="auth-tabs" style="margin-bottom:14px">
@@ -1443,7 +1451,11 @@ async function saveAccount(type, account, root) {
     if (!body.username) { toast('请填写 123 云盘账号', 'error'); return; }
     if (!account && !body.password) { toast('请填写 123 云盘密码', 'error'); return; }
   } else if (type === 'baidu_fnos') {
-    // No credentials: the backend reads the official app's login state.
+    body.fnos_url = root.querySelector('#acc-fnos-url')?.value.trim() || 'http://127.0.0.1:1000';
+    body.fnos_cookie = root.querySelector('#acc-fnos-cookie')?.value.trim() || '';
+    body.fnos_download_dir = root.querySelector('#acc-fnos-dir')?.value.trim() || '/vol1/1000/下载/暂存/CloudShare';
+    if (!account && !body.fnos_cookie) { toast('请填写飞牛 fnOS Cookie', 'error'); return; }
+    if (!body.fnos_download_dir.startsWith('/')) { toast('临时下载目录必须是绝对路径', 'error'); return; }
   } else {
     const cookie = root.querySelector('#acc-cookie')?.value.trim() || '';
     if (!account && !cookie) { toast('请粘贴 Cookie 或使用扫码登录', 'error'); return; }

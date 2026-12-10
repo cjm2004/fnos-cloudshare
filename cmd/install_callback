@@ -24,6 +24,18 @@ grant_baidu_acl() {
 }
 grant_baidu_acl
 
+# The official Baidu Netdisk app writes into a normal user folder, while this
+# app runs as the package user.  Create a shared staging directory the package
+# user owns so both sides can create and delete files (P2P download staging).
+setup_p2p_staging() {
+    local staging="/vol1/1000/下载/暂存/CloudShare"
+    [ -d "/vol1/1000/下载/暂存" ] || return 0
+    mkdir -p "${staging}" 2>/dev/null || return 0
+    chown "${APP_USER}:Users" "${staging}" 2>/dev/null || true
+    chmod 2775 "${staging}" 2>/dev/null || true
+}
+setup_p2p_staging
+
 log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${LOG_FILE}" 2>/dev/null
     if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then

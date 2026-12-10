@@ -1246,7 +1246,6 @@ def tutorial_content(fmt):
     return body
 
 
-
 def cloudshare_install_token_ok(headers):
     try:
         with open(INSTALL_TOKEN_FILE, "r", encoding="ascii") as handle:
@@ -1260,9 +1259,9 @@ def cloudshare_install_token_ok(headers):
 def install_cloudshare_update(body):
     """Download the latest CloudShare FPK and upgrade it in App Center.
 
-    This is intentionally limited to app_key=cloudshare and to a package whose
-    SHA-256 matches the version record.  install-fpk performs an in-place
-    upgrade (no uninstall), then the app is started again.
+    Restricted to app_key=cloudshare and a package whose SHA-256 matches the
+    version record.  Uses ``appcenter-cli install-fpk`` (in-place upgrade);
+    only falls back to uninstall+install when fnOS keeps the old package tree.
     """
     requested_key = str(body.get("app_key") or "cloudshare").strip()
     if requested_key != "cloudshare":
@@ -1274,9 +1273,13 @@ def install_cloudshare_update(body):
         version = None
         version_id = int(body.get("version_id") or 0)
         if version_id:
-            version = conn.execute("SELECT * FROM versions WHERE id=? AND software_id=?", (version_id, software["id"])).fetchone()
+            version = conn.execute("SELECT * FROM versions WHERE id=? AND software_id=?",
+                                   (version_id, software["id"])).fetchone()
         if not version:
-            version = conn.execute("SELECT * FROM versions WHERE software_id=? AND channel=? AND is_latest=1 ORDER BY id DESC LIMIT 1", (software["id"], software["channel"] or "stable")).fetchone()
+            version = conn.execute(
+                "SELECT * FROM versions WHERE software_id=? AND channel=? AND is_latest=1 "
+                "ORDER BY id DESC LIMIT 1",
+                (software["id"], software["channel"] or "stable")).fetchone()
         if not version:
             raise ValueError("cloudshare 没有可用版本")
     expected_sha = str(version["sha256"] or "").lower().strip()
@@ -1288,8 +1291,6 @@ def install_cloudshare_update(body):
     for url in (version["direct_url"], version["cloud_url"]):
         if url and str(url).startswith(("http://", "https://")):
             candidates.append(str(url))
-    # The public HTTPS file mirror is used when the NAS/backup hostnames are
-    # unreachable from the updater process (for example no IPv6 route).
     if version["file_name"]:
         candidates.append("https://fpk.cjm666.cc.cd/" + urllib.parse.quote(str(version["file_name"])))
     repo = str(software["github_repo"] or "").strip()
@@ -1297,8 +1298,8 @@ def install_cloudshare_update(body):
         try:
             req = urllib.request.Request(
                 "https://api.github.com/repos/" + repo + "/releases/latest",
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "fnOS-Update-Manager/2.0"},
-            )
+                headers={"Accept": "application/vnd.github+json",
+                         "User-Agent": "fnOS-Update-Manager"})
             with urllib.request.urlopen(req, timeout=15) as response:
                 release = json.loads(response.read().decode("utf-8"))
             for asset in release.get("assets") or []:
@@ -1319,8 +1320,8 @@ def install_cloudshare_update(body):
         try:
             digest = hashlib.sha256()
             size = 0
-            req = urllib.request.Request(url, headers={"User-Agent": "fnOS-Update-Manager/2.0"})
-            with urllib.request.urlopen(req, timeout=120) as response, open(target + ".part", "wb") as output:
+            req = urllib.request.Request(url, headers={"User-Agent": "fnOS-Update-Manager"})
+            with urllib.request.urlopen(req, timeout=180) as response, open(target + ".part", "wb") as output:
                 while True:
                     chunk = response.read(256 * 1024)
                     if not chunk:
@@ -1328,8 +1329,7 @@ def install_cloudshare_update(body):
                     output.write(chunk)
                     digest.update(chunk)
                     size += len(chunk)
-            actual = digest.hexdigest().lower()
-            if actual != expected_sha:
+            if digest.hexdigest().lower() != expected_sha:
                 raise ValueError("SHA-256 校验失败")
             if expected_size and size != expected_size:
                 raise ValueError("文件大小不一致")
@@ -1349,16 +1349,9 @@ def install_cloudshare_update(body):
     def run(*command):
         result = subprocess.run(list(command), capture_output=True, text=True, timeout=300)
         output = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
-        commands.append({"cmd": command[1], "returncode": result.returncode, "output": output[-4000:]})
+        commands.append({"cmd": command[1], "returncode": result.returncode,
+                         "output": output[-4000:]})
         return result.returncode, output
-
-    # Stop first: fnOS App Center often reports success for install-fpk while
-    # the app is running but keeps the old package active.
-    run("appcenter-cli", "stop", "cloudshare")
-    code, output = run("appcenter-cli", "install-fpk", target)
-    if code != 0:
-        raise ValueError("安装失败：" + (output[-1000:] or "appcenter-cli 返回错误"))
-    run("appcenter-cli", "start", "cloudshare")
 
     def installed_version():
         try:
@@ -1370,10 +1363,12 @@ def install_cloudshare_update(body):
             pass
         return ""
 
+    run("appcenter-cli", "stop", "cloudshare")
+    code, output = run("appcenter-cli", "install-fpk", target)
+    if code != 0:
+        raise ValueError("安装失败：" + (output[-1000:] or "appcenter-cli 返回错误"))
+    run("appcenter-cli", "start", "cloudshare")
     if installed_version() != version_name:
-        # fnOS sometimes does not replace the package tree for an in-place
-        # install.  Uninstall/reinstall preserves /vol1/@appdata and is done
-        # automatically here; the user never has to uninstall manually.
         run("appcenter-cli", "stop", "cloudshare")
         code, output = run("appcenter-cli", "uninstall", "cloudshare")
         if code != 0:
@@ -1385,7 +1380,8 @@ def install_cloudshare_update(body):
         if installed_version() != version_name:
             raise ValueError("安装后版本仍不是 " + version_name)
     log("cloudshare_install", "已安装 cloudshare " + version_name)
-    return {"ok": True, "version": version_name, "sha256": expected_sha, "commands": commands, "restart": True}
+    return {"ok": True, "version": version_name, "sha256": expected_sha,
+            "commands": commands, "restart": True}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1518,11 +1514,12 @@ class Handler(BaseHTTPRequestHandler):
                     candidate = conn.execute("SELECT * FROM versions WHERE software_id=? AND channel=? AND is_latest=1", (software["id"], channel)).fetchone()
                 result = {"software": software["name"], "current_version": current, "update_available": bool(candidate and is_newer(current, candidate["version"])), "update_mode": "none", "update_source": software["update_source"] if "update_source" in software.keys() else "", "github_repo": software["github_repo"] if "github_repo" in software.keys() else ""}
                 if candidate:
-                    result.update({"version_id": candidate["id"], "version": candidate["version"], "release_notes": candidate["release_notes"], "direct_url": candidate["direct_url"], "cloud_url": candidate["cloud_url"], "sha256": candidate["sha256"], "requires_restart": bool(candidate["requires_restart"]), "min_version": candidate["min_version"], "update_mode": candidate["update_mode"]})
+                    result.update({"version_id": candidate["id"], "version": candidate["version"], "version_code": (candidate["version_code"] if "version_code" in candidate.keys() else 0), "release_notes": candidate["release_notes"], "direct_url": candidate["direct_url"], "cloud_url": candidate["cloud_url"], "sha256": candidate["sha256"], "requires_restart": bool(candidate["requires_restart"]), "min_version": candidate["min_version"], "update_mode": candidate["update_mode"]})
                     if not result["direct_url"] and candidate["storage_url"]:
                         result["direct_url"] = absolute_url("http://" + (self.headers.get("Host") or ("127.0.0.1:" + str(PORT))), candidate["storage_url"])
                     result.update({"storage_type": candidate["storage_type"], "storage_url": candidate["storage_url"], "storage_path": candidate["storage_path"], "file_name": candidate["file_name"], "file_size": candidate["file_size"]})
                     if candidate["min_version"] and is_newer(current, candidate["min_version"]):
+                        # current < min_version -> forced upgrade
                         result["update_available"] = True
                 return self.send_json(result)
             if path == "/api/tutorial":

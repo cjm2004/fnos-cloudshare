@@ -28,7 +28,7 @@ STATUS_TEXT = {
 
 PROVIDER_TEXT = {
     "quark": "夸克网盘", "baidu": "百度网盘", "webdav": "WebDAV",
-    "pan123": "123 云盘", "baidu_fnos": "百度网盘（飞牛联动）",
+    "pan123": "123 云盘", "baidu_fnos": "百度网盘（飞牛 P2P）",
 }
 
 
@@ -156,8 +156,12 @@ def account_json(account: dict, reveal: bool = False) -> dict[str, Any]:
                 "has_password": bool(raw.get("password")),
             }
         elif account["type"] == "baidu_fnos":
-            summary = "飞牛官方百度网盘登录态"
-            editable = {"fnos": True}
+            summary = "飞牛官方百度网盘 P2P 登录态"
+            editable = {
+                "fnos_url": raw.get("fnos_url") or "http://127.0.0.1:1000",
+                "fnos_download_dir": raw.get("fnos_download_dir") or "/vol1/1000/下载/暂存",
+                "has_cookie": bool(raw.get("fnos_cookie")),
+            }
         else:
             summary = "已保存 Cookie" if raw else "未配置"
             editable = {"has_cookie": bool(raw)}

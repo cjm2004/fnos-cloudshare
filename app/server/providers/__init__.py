@@ -48,10 +48,10 @@ PROVIDER_META = {
         "link": "https://www.123pan.com",
     },
     "baidu_fnos": {
-        "label": "百度网盘（飞牛联动）",
+        "label": "百度网盘（飞牛 P2P）",
         "color": "#2563eb",
         "auth": "fnos",
-        "hint": "复用飞牛官方百度网盘应用的登录态，无需再填 Cookie / 扫码",
+        "hint": "填写飞牛 fnOS 登录 Cookie，用官方百度网盘 App 的 P2P 下载；速度取决于飞牛会员权益",
         "link": "https://pan.baidu.com",
     },
 }
