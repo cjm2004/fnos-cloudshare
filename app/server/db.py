@@ -632,6 +632,13 @@ def first_account(provider: str) -> dict | None:
         return dict(row) if row else None
 
 
+def set_account_status(account_id: int, status: str, message: str = "") -> None:
+    with db() as conn:
+        conn.execute(
+            "UPDATE cloud_accounts SET status=?, status_msg=?, last_check_at=? WHERE id=?",
+            (status, message, int(time.time()), account_id))
+
+
 def list_accounts(provider: str | None = None, enabled_only: bool = False) -> list[dict]:
     sql = "SELECT * FROM cloud_accounts"
     args: list[Any] = []

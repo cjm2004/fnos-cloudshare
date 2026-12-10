@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.8.2
+version               = 1.8.3
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.8.2：默认限额与邀请码新增「可用网盘」多选——新注册与邮箱登录账号按默认网盘授权，邀请码可单独指定可用网盘。
+changelog             = 1.8.3：网盘凭据失效（如飞牛 ost 过期）时立刻把账号标记为异常并在账号卡片显示原因，不再出现「状态正常但任务全部失败」；提示重新粘贴 Cookie。

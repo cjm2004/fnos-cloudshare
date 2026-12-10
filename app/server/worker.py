@@ -166,11 +166,13 @@ def _execute(task_id: str) -> None:
         try:
             provider = build(account["type"], config)
         except ProviderError as exc:
+            _mark_account_error(account, exc.code, str(exc))
             _fail(task, str(exc), exc.code)
             return
         try:
             prepared = provider.prepare(task["source"], task["passcode"], task_id, progress)
         except ProviderError as exc:
+            _mark_account_error(account, exc.code, str(exc))
             _fail(task, str(exc), exc.code)
             return
         except Exception as exc:
@@ -407,6 +409,16 @@ def _mark_file(file_id: str, status: str, downloaded: int, size: int) -> None:
 def _cancelled(task_id: str) -> bool:
     task = db.task_by_id(task_id)
     return not task or task["status"] in ("canceled", "deleted", "failed")
+
+
+def _mark_account_error(account: dict | None, code: str, message: str) -> None:
+    """Surface credential problems on the account card right away."""
+    if not account or code not in ("auth", "bad_config"):
+        return
+    try:
+        db.set_account_status(account["id"], "error", message[:300])
+    except Exception:
+        log.exception("failed to record account status")
 
 
 def _fail(task: dict, message: str, code: str = "error") -> None:
