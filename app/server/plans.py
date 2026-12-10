@@ -91,74 +91,63 @@ def plan_status(user: dict) -> dict[str, Any]:
 
 
 def apply_plan(user_id: int, plan: dict, order_no: str = "") -> dict[str, Any]:
-    """Grant ``plan`` to ``user_id`` and extend it if one is still active."""
+    """Grant ``plan`` additively: base limits stay, plan adds quota + validity.
+
+    - validity extends from the current expiry (renewal stacks)
+    - quota grant takes the larger of the active grant and the new plan so a
+      renewal never lowers what the user already paid for
+    - speed / concurrency / retention / providers are resolved at runtime by
+      ``services.effective_limits`` using "the more permissive side wins"
+    """
     now = int(time.time())
     with db.db() as conn:
         row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not row:
             raise ValueError("用户不存在")
         user = dict(row)
-        previous = services.json_field(user.get("plan_previous"), {})
-        if not plan_active(user) or not previous:
-            previous = {key: user.get(key) for key in ENTITLEMENT_FIELDS}
         days = int(plan["duration_days"] or 0)
+        active = plan_active(user)
         current_expiry = int(user.get("plan_expires_at") or 0)
-        if plan_active(user) and current_expiry:
-            base = current_expiry
-        else:
-            base = now
+        base = current_expiry if (active and current_expiry) else now
         expires = base + days * 86400 if days > 0 else 0
-        providers = _json_list(plan["allowed_providers"])
-        if not providers:
-            providers = services.json_field(user.get("allowed_providers"), [])
+        grant = int(plan["quota_bytes"] or 0)
+        if active:
+            previous_grant = int(user.get("plan_quota_bytes") or 0)
+            if previous_grant > 0 and grant > 0:
+                grant = max(previous_grant, grant)
+            elif previous_grant > 0:
+                grant = previous_grant
+        started = int(user.get("plan_started_at") or now) if active else now
         conn.execute(
             "UPDATE users SET plan_id=?, plan_name=?, plan_started_at=?, plan_expires_at=?,"
-            " plan_previous=?, quota_bytes=?, quota_period=?, speed_kbps=?, max_tasks=?,"
-            " retention_days=?, allowed_providers=? WHERE id=?",
-            (int(plan["id"]), plan["name"], int(user.get("plan_started_at") or now),
-             expires, json.dumps(previous, ensure_ascii=False),
-             int(plan["quota_bytes"] or 0), "total",
-             int(plan["speed_kbps"] or 0), int(plan["max_tasks"] or 0),
-             int(plan["retention_days"] or 7),
-             json.dumps(providers, ensure_ascii=False), user_id))
+            " plan_quota_bytes=? WHERE id=?",
+            (int(plan["id"]), plan["name"], started, expires, grant, user_id))
         conn.execute(
             "INSERT INTO user_plans(user_id,plan_id,order_no,plan_name,started_at,"
             "expires_at,snapshot,status) VALUES (?,?,?,?,?,?,?,'active')",
             (user_id, int(plan["id"]), order_no or "", plan["name"], now, expires,
-             json.dumps({"quota_bytes": plan["quota_bytes"],
+             json.dumps({"quota_bytes": grant,
                          "speed_kbps": plan["speed_kbps"],
                          "max_tasks": plan["max_tasks"],
                          "retention_days": plan["retention_days"],
-                         "allowed_providers": providers}, ensure_ascii=False)))
+                         "allowed_providers": _json_list(plan["allowed_providers"])},
+                        ensure_ascii=False)))
     db.audit("plan.apply", f"{plan['name']} -> uid {user_id}", actor_id=user_id,
              actor_name=user.get("username") or "")
-    return {"expires_at": expires}
+    return {"expires_at": expires, "quota_bytes": grant}
 
 
 def expire_if_needed(user: dict) -> bool:
-    """Restore previous limits once a plan has elapsed. Returns True if changed."""
+    """Clear an elapsed plan. Base limits were never modified, so nothing to restore."""
     if not user.get("plan_id"):
         return False
     expires = int(user.get("plan_expires_at") or 0)
     if expires == 0 or expires > int(time.time()):
         return False
-    previous = services.json_field(user.get("plan_previous"), {})
-    providers = previous.get("allowed_providers") or []
-    if isinstance(providers, str):
-        try:
-            providers = json.loads(providers)
-        except (TypeError, ValueError):
-            providers = []
     with db.db() as conn:
         conn.execute(
             "UPDATE users SET plan_id=0, plan_name='', plan_started_at=0, plan_expires_at=0,"
-            " plan_previous='{}', quota_bytes=?, quota_period=?, speed_kbps=?, max_tasks=?,"
-            " retention_days=?, allowed_providers=? WHERE id=?",
-            (int(previous.get("quota_bytes") or 0), previous.get("quota_period") or "month",
-             int(previous.get("speed_kbps") or 0), int(previous.get("max_tasks") or 2),
-             int(previous.get("retention_days") or 7),
-             json.dumps(providers, ensure_ascii=False),
-             user["id"]))
+            " plan_quota_bytes=0, plan_previous='{}' WHERE id=?", (user["id"],))
         conn.execute("UPDATE user_plans SET status='expired' WHERE user_id=? AND status='active'",
                      (user["id"],))
     db.audit("plan.expire", f"uid {user['id']} {user.get('plan_name') or ''}",

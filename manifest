@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.5.1
+version               = 1.6.0
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.5.1：管理端拆分——站点设置只保留前端相关项，套餐/支付、邮箱登录、限流、存储与默认额度改为管理概览里的独立入口。1.5.0：邮箱验证码登录与同 IP 限流。
+changelog             = 1.6.0：套餐权益改为叠加——配额在原基础上增加且先用原有额度、再消耗套餐额度，限速/并发/缓存取更宽松的一方；套餐管理支持自定义容量、限速、有效期与可用网盘。

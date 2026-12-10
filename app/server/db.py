@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS users (
     plan_started_at INTEGER NOT NULL DEFAULT 0,
     plan_expires_at INTEGER NOT NULL DEFAULT 0,
     plan_previous TEXT NOT NULL DEFAULT '{}',
+    plan_quota_bytes INTEGER NOT NULL DEFAULT 0,
     email TEXT NOT NULL DEFAULT ''
 );
 
@@ -319,6 +320,7 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("plan_started_at", "INTEGER NOT NULL DEFAULT 0"),
             ("plan_expires_at", "INTEGER NOT NULL DEFAULT 0"),
             ("plan_previous", "TEXT NOT NULL DEFAULT '{}'"),
+            ("plan_quota_bytes", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in user_cols:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")

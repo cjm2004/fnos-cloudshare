@@ -13,6 +13,7 @@ from pathlib import Path
 
 import db
 import plans
+import services
 from config import cfg
 from providers import ProviderError, RemoteFile, build
 from providers.base import Prepared
@@ -188,7 +189,8 @@ def _execute(task_id: str) -> None:
 
         # Quota / storage pre-flight -------------------------------------
         settings = db.all_settings()
-        quota = int(user["quota_bytes"] or 0)
+        limits = services.effective_limits(user)
+        quota = int(limits["quota_bytes"] or 0)
         used = db.usage_bytes(user["id"], user["quota_period"] or "month")
         reserved = db.reserved_bytes(user["id"])
         if quota > 0 and used + reserved + total > quota:
@@ -291,7 +293,8 @@ def _execute(task_id: str) -> None:
                 if f["status"] != "done":
                     conn.execute("UPDATE files SET status='done',downloaded=size WHERE id=?",
                                  (f["id"],))
-        days = int(user["retention_days"] or 0) or int(db.get_setting("default_retention_days", 7) or 7)
+        days = int(services.effective_limits(user)["retention_days"] or 0) \
+            or int(db.get_setting("default_retention_days", 7) or 7)
         ready_at = int(time.time())
         expires = ready_at + max(1, days) * 86400
         db.update_task(task_id, status="ready", message="已就绪", speed_bps=0,

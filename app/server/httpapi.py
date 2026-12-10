@@ -36,7 +36,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.5.1"
+API_VERSION = "1.6.0"
 
 
 class ApiError(Exception):
@@ -731,7 +731,7 @@ class App:
                 and db.first_account("baidu_fnos")):
             provider = "baidu_fnos"
         active = self._active_task_count()
-        max_tasks = int(self.user["max_tasks"] or 0)
+        max_tasks = int(services.effective_limits(self.user)["max_tasks"] or 0)
         if max_tasks > 0 and active >= max_tasks:
             raise ApiError(f"同时进行的任务不能超过 {max_tasks} 个", 429, "too_many_tasks")
         usage = services.usage_summary(self.user)

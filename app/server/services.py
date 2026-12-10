@@ -52,19 +52,124 @@ def public_user(user: dict) -> dict[str, Any]:
         "created_at": user["created_at"],
         "last_login_at": user["last_login_at"],
         "allowed_providers": json_field(user["allowed_providers"], []),
+        # base values only; the effective (base + plan) numbers come from usage
         "quota_bytes": int(user["quota_bytes"] or 0),
         "quota_period": user["quota_period"] or "month",
         "speed_kbps": int(user["speed_kbps"] or 0),
         "max_tasks": int(user["max_tasks"] or 0),
         "retention_days": int(user["retention_days"] or 0),
         "note": user["note"] or "",
+        "email": user.get("email") or "",
+        "plan_id": int(user.get("plan_id") or 0),
+        "plan_name": user.get("plan_name") or "",
+        "plan_quota_bytes": int(user.get("plan_quota_bytes") or 0),
+    }
+
+
+def _merge_providers(base: list[str], extra: list[str]) -> list[str]:
+    out = list(base)
+    for item in extra:
+        if item not in out:
+            out.append(item)
+    return out
+
+
+_PLAN_CACHE: dict[int, tuple[float, dict | None]] = {}
+_PLAN_CACHE_TTL = 60.0
+
+
+def _plan_row(plan_id: int) -> dict | None:
+    now = time.time()
+    cached = _PLAN_CACHE.get(plan_id)
+    if cached and now - cached[0] < _PLAN_CACHE_TTL:
+        return cached[1]
+    row = None
+    try:
+        with db.db() as conn:
+            found = conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
+            row = dict(found) if found else None
+    except Exception:
+        row = None
+    _PLAN_CACHE[plan_id] = (now, row)
+    return row
+
+
+def plan_active(user: dict) -> bool:
+    expires = int(user.get("plan_expires_at") or 0)
+    return bool(user.get("plan_id")) and (expires == 0 or expires > int(time.time()))
+
+
+def effective_limits(user: dict) -> dict[str, Any]:
+    """Combine the user's base limits with an active plan.
+
+    Quota is additive (base is consumed first, then the plan grant); other
+    limits take the more permissive side so a plan never reduces access.
+    ``0`` means unlimited, which always wins.
+    """
+    base_quota = int(user.get("quota_bytes") or 0)
+    base_speed = int(user.get("speed_kbps") or 0)
+    base_tasks = int(user.get("max_tasks") or 0)
+    base_days = int(user.get("retention_days") or 0)
+    providers = json_field(user.get("allowed_providers"), [])
+    active = plan_active(user)
+    plan_quota = int(user.get("plan_quota_bytes") or 0) if active else 0
+    if active:
+        plan_row = _plan_row(int(user["plan_id"]))
+        if plan_row:
+            p_speed = int(plan_row.get("speed_kbps") or 0)
+            p_tasks = int(plan_row.get("max_tasks") or 0)
+            p_days = int(plan_row.get("retention_days") or 0)
+            p_prov = json_field(plan_row.get("allowed_providers"), [])
+            if not plan_quota:
+                plan_quota = int(plan_row.get("quota_bytes") or 0)
+            # quota: additive; base 0 means unlimited, so it stays unlimited
+            quota = 0 if base_quota == 0 else base_quota + plan_quota
+            # speed: 0 = unlimited, otherwise the faster setting wins
+            if base_speed == 0 or p_speed == 0:
+                speed = 0
+            else:
+                speed = max(base_speed, p_speed)
+            tasks = 0 if (base_tasks == 0 or p_tasks == 0) else max(base_tasks, p_tasks)
+            days = max(base_days, p_days) if (base_days or p_days) else 0
+            providers = _merge_providers(providers, p_prov)
+        else:
+            # plan record is gone (deleted): keep the stored quota grant but do
+            # not invent unlimited speed/concurrency
+            p_speed = p_tasks = p_days = 0
+            p_prov = []
+            quota = 0 if base_quota == 0 else base_quota + plan_quota
+            speed, tasks, days = base_speed, base_tasks, base_days
+    else:
+        quota, speed, tasks, days = base_quota, base_speed, base_tasks, base_days
+    return {
+        "quota_bytes": quota,
+        "quota_period": user.get("quota_period") or "month",
+        "base_quota_bytes": base_quota,
+        "plan_quota_bytes": plan_quota,
+        "speed_kbps": speed,
+        "base_speed_kbps": base_speed,
+        "plan_speed_kbps": p_speed if active else 0,
+        "max_tasks": tasks,
+        "retention_days": days,
+        "allowed_providers": providers,
+        "plan_active": active,
     }
 
 
 def usage_summary(user: dict) -> dict[str, Any]:
-    quota = int(user["quota_bytes"] or 0)
+    limits = effective_limits(user)
+    quota = int(limits["quota_bytes"] or 0)
+    base_quota = int(limits["base_quota_bytes"] or 0)
+    plan_quota = int(limits["plan_quota_bytes"] or 0)
     used = db.usage_bytes(user["id"], user["quota_period"] or "month")
     reserved = db.reserved_bytes(user["id"])
+    # base bucket is consumed first, the plan grant covers the overflow
+    if base_quota > 0:
+        base_used = min(used, base_quota)
+        plan_used = max(0, used - base_quota)
+    else:
+        base_used = used
+        plan_used = 0
     remaining = max(0, quota - used) if quota > 0 else 0
     percent = min(100.0, round(used * 100.0 / quota, 2)) if quota > 0 else 0.0
     with db.db() as conn:
@@ -81,11 +186,21 @@ def usage_summary(user: dict) -> dict[str, Any]:
         "remaining_bytes": remaining,
         "percent": percent,
         "active_tasks": int(active or 0),
-        "speed_kbps": int(user["speed_kbps"] or 0),
-        "max_tasks": int(user["max_tasks"] or 0),
+        "speed_kbps": int(limits["speed_kbps"] or 0),
+        "max_tasks": int(limits["max_tasks"] or 0),
         "used_text": human_size(used),
         "quota_text": human_size(quota) if quota else "不限",
         "remaining_text": human_size(remaining) if quota else "不限",
+        "base_quota_bytes": base_quota,
+        "plan_quota_bytes": plan_quota,
+        "base_used_bytes": base_used,
+        "plan_used_bytes": plan_used,
+        "base_quota_text": human_size(base_quota) if base_quota else "不限",
+        "plan_quota_text": human_size(plan_quota) if plan_quota else "",
+        "base_remaining_bytes": max(0, base_quota - base_used) if base_quota else 0,
+        "plan_remaining_bytes": (max(0, plan_quota - plan_used) if plan_quota else 0),
+        "plan_active": bool(limits["plan_active"]),
+        "retention_days": int(limits["retention_days"] or 0),
     }
 
 
@@ -196,7 +311,7 @@ def encrypt_config(config: dict[str, Any]) -> str:
 
 
 def user_providers(user: dict) -> list[str]:
-    allowed = json_field(user["allowed_providers"], [])
+    allowed = effective_limits(user)["allowed_providers"] or json_field(user["allowed_providers"], [])
     return [p for p in allowed if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
 
 
@@ -239,7 +354,9 @@ THROTTLE = _Throttle()
 
 
 def effective_speed(user: dict) -> int:
-    speeds = [int(user["speed_kbps"] or 0), int(db.get_setting("global_speed_kbps", 0) or 0)]
+    """User speed (base vs plan, faster wins) further capped by the global cap."""
+    speeds = [int(effective_limits(user)["speed_kbps"] or 0),
+              int(db.get_setting("global_speed_kbps", 0) or 0)]
     speeds = [s for s in speeds if s > 0]
     return min(speeds) if speeds else 0
 

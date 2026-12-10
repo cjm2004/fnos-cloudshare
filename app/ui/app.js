@@ -797,10 +797,11 @@ async function renderDashboard() {
           <div class="quota-title">${periodText(u.quota_period)}下载配额</div>
           <div class="quota-numbers">${esc(u.used_text)} <span class="of">/ ${esc(u.quota_text)}</span></div>
           <div class="quota-sub">${u.quota_bytes ? `剩余 ${esc(u.remaining_text)}${u.reserved_bytes ? ` · 进行中预留 ${fmtBytes(u.reserved_bytes)}` : ''}` : '管理员未限制你的下载总量'}</div>
+          ${u.plan_quota_bytes ? `<div class="quota-sub">基础 ${esc(u.base_quota_text)} 已用 ${fmtBytes(u.base_used_bytes)} · 套餐 +${esc(u.plan_quota_text)} 已用 ${fmtBytes(u.plan_used_bytes)}</div>` : ''}
           <div class="quota-chips">
             <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
             <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
-            <span class="badge">${icon('calendar')}${me.retention_days || 7} 天缓存</span>
+            <span class="badge">${icon('calendar')}${u.retention_days || me.retention_days || 7} 天缓存</span>
           </div>
         </div>
       </div>
@@ -2240,13 +2241,16 @@ function planExpiryText(plan) {
 
 function planBanner(plan, usage) {
   if (!plan || !plan.plan_id) return '';
+  const split = usage && usage.plan_quota_bytes
+    ? `套餐额度 ${esc(usage.plan_quota_text)}（已用 ${fmtBytes(usage.plan_used_bytes)}）`
+    : '';
   const remain = usage && usage.quota_bytes ? `剩余 ${esc(usage.remaining_text)}` : '下载配额不限';
   return `<div class="card card-pad plan-banner">
     <div class="row-between wrap">
       <div>
         <div class="eyebrow">MY PLAN</div>
         <div class="plan-name">${esc(plan.name)}</div>
-        <div class="tiny muted">${esc(planExpiryText(plan))}</div>
+        <div class="tiny muted">${esc(planExpiryText(plan))}${split ? ` · ${split}` : ''}</div>
       </div>
       <div class="row" style="gap:8px">
         <span class="badge badge-accent">${icon('wallet')}${remain}</span>
@@ -2258,9 +2262,9 @@ function planBanner(plan, usage) {
 
 function planFeatureList(p) {
   const items = [];
-  if (p.quota_bytes) items.push(`下载配额 ${p.quota_label}`);
-  else items.push('下载配额不限');
-  items.push(p.speed_kbps ? `限速 ${p.speed_label}` : '不限速');
+  if (p.quota_bytes) items.push(`额外配额 ${p.quota_label}（叠加在原有配额上）`);
+  else items.push('配额不限');
+  items.push(p.speed_kbps ? `限速提升到 ${p.speed_label}（取更快）` : '不限速');
   items.push(p.max_tasks ? `最多 ${p.max_tasks} 个并发任务` : '并发不限');
   items.push(`缓存保留 ${p.retention_days} 天`);
   if (p.allowed_providers && p.allowed_providers.length) {
@@ -2289,7 +2293,7 @@ async function renderPlans() {
   const plans0 = d.plans || [];
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">PLANS</div><h1 class="page-title">套餐</h1>
-      <div class="page-desc">购买后立即生效；续费会在当前到期时间上顺延。</div></div></div>
+      <div class="page-desc">套餐额度叠加在你原有配额上，先消耗原有额度再消耗套餐额度；限速与并发取更快/更多的一方；续费在当前到期时间上顺延。</div></div></div>
     ${plan.plan_id ? planBanner(plan, d.usage) : `<div class="notice info rise">${icon('info')}<div>你当前没有套餐，使用的是管理员设置的默认限额。购买套餐可提升配额与速度。</div></div>`}
     <div class="plan-grid mt16">
       ${plans0.map((p) => `<div class="card plan-card ${p.badge ? 'featured' : ''}">
@@ -2434,7 +2438,7 @@ function openPlanEditor(plan) {
     </div>
     <div class="field-row">
       <div class="field"><label>下载配额（GB，0 不限）</label><input class="input" id="p-quota" type="number" min="0" step="1" value="${p.quota_bytes ? Math.round(p.quota_bytes / 1073741824) : 0}"></div>
-      <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" id="p-speed" type="number" min="0" value="${p.speed_kbps}"></div>
+      <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" id="p-speed" type="number" min="0" value="${p.speed_kbps}"><div class="hint">5 MB/s = 5120 KB/s。</div></div>
     </div>
     <div class="field-row">
       <div class="field"><label>最大并发任务（0 不限）</label><input class="input" id="p-tasks" type="number" min="0" value="${p.max_tasks}"></div>
