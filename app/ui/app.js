@@ -63,6 +63,7 @@ const ICON_PATHS = {
   qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM20.5 14v2.5M14 20.5h2.5M20.5 20.5h.01"/>',
   cookie: '<path d="M20.5 12.3A8.5 8.5 0 1 1 11.7 3.5a3.5 3.5 0 0 0 4.4 4.4 3.5 3.5 0 0 0 4.4 4.4z"/><path d="M8.5 9h.01M8.5 15h.01M12.5 13h.01"/>',
   creditCard: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19"/><path d="M6 15h4"/>',
+  bell: '<path d="M6 16V10a6 6 0 1 1 12 0v6l1.5 2.5H4.5z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7.5 8.5 6 8.5-6"/>',
   wallet: '<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2"/>',
   server: '<rect x="3.5" y="3.5" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="14" width="17" height="6.5" rx="1.5"/><path d="M7 7h.01M7 17.3h.01M11 7h4M11 17.3h4"/>',
@@ -566,6 +567,9 @@ function navItems() {
   if (state.me && state.me.plans_enabled) {
     items.push({ route: 'plans', label: '套餐', icon: 'wallet' });
   }
+  if (state.me && (state.me.voucher_count || 0) > 0) {
+    items.push({ route: 'grants', label: '我的券', icon: 'ticket' });
+  }
   if (state.me && state.me.role === 'admin') {
     items.push(
       { route: 'admin', label: '管理概览', icon: 'shield' },
@@ -574,6 +578,8 @@ function navItems() {
       { route: 'invites', label: '邀请码', icon: 'ticket' },
       { route: 'admin-plans', label: '套餐管理', icon: 'wallet' },
       { route: 'admin-orders', label: '订单', icon: 'list' },
+      { route: 'admin-grants', label: '赠送券', icon: 'ticket' },
+      { route: 'admin-announcements', label: '公告', icon: 'bell' },
       { route: 'admin-payments', label: '支付设置', icon: 'creditCard' },
       { route: 'admin-email', label: '邮箱登录', icon: 'mail' },
       { route: 'admin-limits', label: '限流', icon: 'shield' },
@@ -667,12 +673,16 @@ function router() {
   else if (route === 'plans') renderPlans();
   else if (route === 'admin-plans' && isAdmin()) renderAdminPlans();
   else if (route === 'admin-orders' && isAdmin()) renderAdminOrders();
+  else if (route === 'admin-announcements' && isAdmin()) renderAdminAnnouncements();
+  else if (route === 'admin-grants' && isAdmin()) renderAdminGrants();
+  else if (route === 'grants') renderMyGrants();
   else if (route === 'admin-payments' && isAdmin()) renderAdminPayments();
   else if (route === 'admin-email' && isAdmin()) renderAdminEmail();
   else if (route === 'admin-limits' && isAdmin()) renderAdminLimits();
   else if (route === 'admin-storage' && isAdmin()) renderAdminStorage();
   else { location.hash = '#/dashboard'; }
   setRoute(route);
+  showAnnouncements(false);
 }
 function isAdmin() { return state.me && state.me.role === 'admin'; }
 
@@ -797,7 +807,11 @@ async function renderDashboard() {
           <div class="quota-title">${periodText(u.quota_period)}下载配额</div>
           <div class="quota-numbers">${esc(u.used_text)} <span class="of">/ ${esc(u.quota_text)}</span></div>
           <div class="quota-sub">${u.quota_bytes ? `剩余 ${esc(u.remaining_text)}${u.reserved_bytes ? ` · 进行中预留 ${fmtBytes(u.reserved_bytes)}` : ''}` : '管理员未限制你的下载总量'}</div>
-          ${u.plan_quota_bytes ? `<div class="quota-sub">基础 ${esc(u.base_quota_text)} 已用 ${fmtBytes(u.base_used_bytes)} · 套餐 +${esc(u.plan_quota_text)} 已用 ${fmtBytes(u.plan_used_bytes)}</div>` : ''}
+          ${(u.voucher_quota_bytes || u.plan_quota_bytes) ? `<div class="quota-sub">${[
+            u.voucher_quota_bytes ? `券 ${esc(u.voucher_quota_text)} 已用 ${fmtBytes(u.voucher_used_bytes)}` : '',
+            u.plan_quota_bytes ? `套餐 +${esc(u.plan_quota_text)} 已用 ${fmtBytes(u.plan_used_bytes)}` : '',
+            `基础 ${esc(u.base_quota_text)} 已用 ${fmtBytes(u.base_used_bytes)}`,
+          ].filter(Boolean).join(' · ')}</div>` : ''}
           <div class="quota-chips">
             <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
             <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
@@ -1314,6 +1328,8 @@ async function renderAdminOverview() {
       <a class="card admin-link" href="#/invites"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>邀请码</b><small>生成 / 管理</small></span></a>
       <a class="card admin-link" href="#/accounts"><span class="admin-link-icon" style="color:var(--accent)">${icon('server')}</span><span><b>网盘账号</b><small>扫码 / Cookie</small></span></a>
       <a class="card admin-link" href="#/admin-tasks"><span class="admin-link-icon" style="color:var(--blue)">${icon('list')}</span><span><b>任务管理</b><small>重试 / 清理</small></span></a>
+      <a class="card admin-link" href="#/admin-grants"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>赠送券</b><small>容量券 / 高速券</small></span></a>
+      <a class="card admin-link" href="#/admin-announcements"><span class="admin-link-icon" style="color:var(--blue)">${icon('bell')}</span><span><b>公告</b><small>登录弹窗 / 倒计时</small></span></a>
       <a class="card admin-link" href="#/admin-plans"><span class="admin-link-icon" style="color:var(--accent)">${icon('wallet')}</span><span><b>套餐管理</b><small>容量 / 限时 / 价格</small></span></a>
       <a class="card admin-link" href="#/admin-payments"><span class="admin-link-icon" style="color:var(--green)">${icon('creditCard')}</span><span><b>支付设置</b><small>套餐开关 / 支付宝 / 微信</small></span></a>
       <a class="card admin-link" href="#/admin-email"><span class="admin-link-icon" style="color:var(--blue)">${icon('mail')}</span><span><b>邮箱登录</b><small>SMTP / 后缀白名单</small></span></a>
@@ -1604,7 +1620,7 @@ async function renderAdminUsers() {
       <tbody>${users.map((u) => `<tr>
         <td><div class="user-cell"><div class="avatar ${u.role === 'admin' ? 'indigo' : ''}">${esc(initials(u.username))}</div>
           <div><div style="font-weight:600">${esc(u.username)}${u.role === 'admin' ? ' <span class="badge badge-indigo" style="margin-left:4px">管理员</span>' : ''}</div><div class="tiny muted">${u.task_count} 个任务</div>
-            <div class="mobile-user-action"><button class="btn btn-sm btn-primary" data-user-edit="${u.id}">${icon('settings')}设置限额</button></div>
+            <div class="mobile-user-action"><button class="btn btn-sm" data-user-grant="${u.id}">${icon('ticket')}赠送</button><button class="btn btn-sm btn-primary" data-user-edit="${u.id}">${icon('settings')}设置限额</button></div>
           </div></div></td>
         <td><div class="row" style="gap:4px;flex-wrap:wrap">${(u.allowed_providers || []).map((p) => providerBadge(p)).join('') || '<span class="muted tiny">无</span>'}</div></td>
         <td style="min-width:150px"><div class="row-between tiny"><span>${fmtBytes(u.usage.used_bytes)}</span><span class="muted">${u.usage.quota_bytes ? fmtBytes(u.usage.quota_bytes) : '不限'}</span></div>
@@ -1612,7 +1628,7 @@ async function renderAdminUsers() {
         <td class="nowrap small">${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限'} / ${u.max_tasks || '∞'}</td>
         <td><span class="badge ${u.enabled ? 'badge-green' : 'badge-rose'} badge-dot">${u.enabled ? '正常' : '已禁用'}</span></td>
         <td class="nowrap muted small">${fmtDate(u.created_at)}</td>
-        <td class="th-right"><div class="table-actions"><button class="btn btn-ghost btn-sm" data-user-edit="${u.id}">${icon('edit')}</button><button class="btn btn-ghost btn-sm" data-user-delete="${u.id}">${icon('trash')}</button></div></td>
+        <td class="th-right"><div class="table-actions"><button class="btn btn-ghost btn-sm" data-user-grant="${u.id}" title="赠送券">${icon('ticket')}</button><button class="btn btn-ghost btn-sm" data-user-edit="${u.id}">${icon('edit')}</button><button class="btn btn-ghost btn-sm" data-user-delete="${u.id}">${icon('trash')}</button></div></td>
       </tr>`).join('')}</tbody></table></div></div>`;
 }
 
@@ -2127,6 +2143,43 @@ document.addEventListener('click', async (e) => {
     } finally { smtpTest.dataset.loading = 'false'; }
     return;
   }
+  const grantAct = e.target.closest('[data-grant-activate]');
+  if (grantAct) {
+    grantAct.dataset.loading = 'true';
+    try { await api(`/api/grants/${grantAct.dataset.grantActivate}/activate`, { method: 'POST' }); toast('券已启用', 'success'); await refreshMe(); renderMyGrants(); }
+    catch (err) { toast(err.message, 'error'); grantAct.dataset.loading = 'false'; }
+    return;
+  }
+  const grantDel = e.target.closest('[data-grant-del]');
+  if (grantDel) {
+    const ok = await confirmAction('删除券', '删除后用户将无法使用该券。');
+    if (!ok) return;
+    try { await api(`/api/admin/grants/${grantDel.dataset.grantDel}`, { method: 'DELETE' }); toast('已删除', 'success'); renderAdminGrants(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const annAdd = e.target.closest('[data-act="ann-add"]');
+  if (annAdd) { e.preventDefault(); openAnnouncementEditor(null); return; }
+  const annEdit = e.target.closest('[data-ann-edit]');
+  if (annEdit) {
+    const item = (state.adminAnnouncements || []).find((x) => String(x.id) === String(annEdit.dataset.annEdit));
+    if (item) openAnnouncementEditor(item);
+    return;
+  }
+  const annDel = e.target.closest('[data-ann-del]');
+  if (annDel) {
+    const ok = await confirmAction('删除公告', '删除后用户将不再看到这条公告。');
+    if (!ok) return;
+    try { await api(`/api/admin/announcements/${annDel.dataset.annDel}`, { method: 'DELETE' }); toast('已删除', 'success'); renderAdminAnnouncements(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const grantBtn = e.target.closest('[data-user-grant]');
+  if (grantBtn) {
+    try { const users = await api('/api/admin/users'); const u = users.find((x) => String(x.id) === String(grantBtn.dataset.userGrant)); if (u) openGrantModal(u); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   const buyPlan = e.target.closest('[data-buy-plan]');
   if (buyPlan) { e.preventDefault(); openBuyModal(buyPlan.dataset.buyPlan); return; }
   const planAdd = e.target.closest('[data-act="plan-add"]');
@@ -2512,5 +2565,241 @@ async function renderAdminOrders() {
           ${o.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-order-paid="${esc(o.order_no)}">确认到账</button>
             <button class="btn btn-ghost btn-sm" data-order-close="${esc(o.order_no)}">关闭</button>` : ''}
         </div></td></tr>`).join('') || `<tr><td colspan="8">${emptyState('inbox', '还没有订单')}</td></tr>`}</tbody>
+    </table></div></div>`;
+}
+
+/* ================================================================== */
+/* vouchers (券) & announcements                                       */
+/* ================================================================== */
+function voucherRows(vouchers) {
+  if (!vouchers || !vouchers.length) return '';
+  return vouchers.map((v) => `<div class="order-row">
+    <div><b>${esc(v.title)}</b><div class="tiny muted">${v.kind === 'speed' ? `高速 ${v.speed_kbps} KB/s` : '容量券'} · 共 ${fmtBytes(v.bytes_total)}</div></div>
+    <div class="row" style="gap:10px"><span class="mono tiny">已用 ${fmtBytes(v.used_bytes)}</span>
+    <span class="badge ${v.remaining_bytes > 0 ? 'badge-green' : 'badge'}">剩 ${fmtBytes(v.remaining_bytes)}</span></div>
+  </div>`).join('');
+}
+
+async function renderMyGrants() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('我的券');
+  let d;
+  try { d = await api('/api/grants'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  const pending = d.grants.filter((g) => g.status === 'pending' && !g.expired);
+  const active = d.grants.filter((g) => g.status === 'active');
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">VOUCHERS</div><h1 class="page-title">我的券</h1>
+      <div class="page-desc">券需要手动点击「使用」才会生效；生效后优先消耗券的容量，再消耗套餐，最后消耗个人基础配额。</div></div></div>
+    ${pending.length ? `<div class="section-head"><div class="section-title">${icon('ticket')}待使用（${pending.length}）</div></div>
+      <div class="grid g3">${pending.map((g) => `<div class="card plan-card">
+        ${g.kind === 'speed' ? `<span class="plan-badge">高速</span>` : ''}
+        <div class="plan-title">${esc(g.title)}</div>
+        ${g.note ? `<div class="tiny muted">${esc(g.note)}</div>` : ''}
+        <div class="plan-price" style="font-size:20px">${fmtBytes(g.bytes_total)}<small>${g.kind === 'speed' ? ` · ${g.speed_kbps} KB/s` : ''}</small></div>
+        <div class="tiny muted">${g.expires_at ? `有效期至 ${new Date(g.expires_at * 1000).toLocaleDateString('zh-CN')}` : '长期有效'}</div>
+        <button class="btn btn-primary" data-grant-activate="${g.id}">${icon('check')}使用</button>
+      </div>`).join('')}</div>` : `<div class="card">${emptyState('ticket', '没有待使用的券', '管理员赠送后会出现在这里。')}</div>`}
+    ${active.length ? `<div class="section-head mt28"><div class="section-title">${icon('wallet')}使用中（${active.length}）</div></div>
+      <div class="card card-pad">${voucherRows(d.vouchers)}</div>` : ''}`;
+}
+
+/* ---------------- announcements popups ---------------- */
+function announcementStack(items) {
+  let box = document.getElementById('ann-stack');
+  if (box) box.remove();
+  if (!items || !items.length) return;
+  box = document.createElement('div');
+  box.id = 'ann-stack';
+  box.className = 'ann-stack';
+  box.innerHTML = items.map((a, i) => `
+    <div class="ann-card" data-ann-id="${a.id}">
+      <div class="ann-head"><div class="ann-title">${esc(a.title || '公告')}</div>
+        <span class="tiny muted">${a.created_at ? new Date(a.created_at * 1000).toLocaleDateString('zh-CN') : ''}</span></div>
+      <div class="ann-body">${esc(a.body || '').replace(/\n/g, '<br>')}</div>
+      <div class="ann-foot">
+        <button class="btn btn-sm btn-primary" data-ann-close="${a.id}" ${a.require_seconds ? 'disabled' : ''}>
+          ${a.require_seconds ? `请阅读 ${a.require_seconds}s` : '我知道了'}
+        </button>
+      </div>
+    </div>`).join('');
+  document.body.appendChild(box);
+  items.forEach((a) => {
+    if (!a.require_seconds) return;
+    const btn = box.querySelector(`[data-ann-close="${a.id}"]`);
+    let left = a.require_seconds;
+    const timer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(timer);
+        if (btn) { btn.disabled = false; btn.textContent = '我知道了'; }
+      } else if (btn) { btn.textContent = `请阅读 ${left}s`; }
+    }, 1000);
+  });
+  box.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-ann-close]');
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.annClose;
+    try { await api(`/api/announcements/${id}/dismiss`, { method: 'POST' }); } catch (err) { /* ignore */ }
+    const card = box.querySelector(`[data-ann-id="${id}"]`);
+    if (card) card.remove();
+    if (!box.querySelector('.ann-card')) box.remove();
+  });
+}
+
+let annLoadedFor = 0;
+async function showAnnouncements(force) {
+  if (!state.me) return;
+  if (!force && annLoadedFor === state.me.id) return;
+  try {
+    const items = await api('/api/announcements');
+    annLoadedFor = state.me.id;
+    announcementStack(items);
+  } catch (e) { /* ignore */ }
+}
+
+/* ---------------- admin: grant modal ---------------- */
+function openGrantModal(user) {
+  const body = `<div class="stack" style="gap:14px">
+    <div class="card card-pad" style="background:var(--panel-2)"><b>${esc(user.username)}</b>
+      <div class="tiny muted" style="margin-top:4px">基础配额 ${user.quota_bytes ? fmtBytes(user.quota_bytes) : '不限'} · 限速 ${user.speed_kbps ? user.speed_kbps + ' KB/s' : '不限'}</div></div>
+    <div class="field"><label>券类型</label>
+      <div class="row" style="gap:8px">
+        <label class="pay-channel"><input type="radio" name="gkind" value="quota" checked><span>容量券</span></label>
+        <label class="pay-channel"><input type="radio" name="gkind" value="speed"><span>高速券</span></label>
+      </div></div>
+    <div class="field-row">
+      <div class="field"><label>容量（GB）</label><input class="input" type="number" min="0" step="0.1" id="g-bytes" value="10"></div>
+      <div class="field"><label>有效期（天，0 长期）</label><input class="input" type="number" min="0" id="g-days" value="0"></div>
+    </div>
+    <div class="field" id="g-speed-field"><label>高速速度（KB/s，高速券必填）</label><input class="input" type="number" min="0" id="g-speed" value="5120"><div class="hint">5 MB/s = 5120 KB/s。</div></div>
+    <div class="field"><label>标题（可选）</label><input class="input" id="g-title" placeholder="例如 新人 20GB 券"></div>
+    <div class="field"><label>备注（可选）</label><input class="input" id="g-note" placeholder="给用户看的说明"></div>
+    <div class="notice info">${icon('info')}<div>券发放后是「待使用」状态，用户必须在「我的券」里主动点击使用才会生效。</div></div>
+  </div>`;
+  openModal({
+    title: '赠送券', sub: user.username, body,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="g-save">${icon('check')}赠送</button>`,
+    onMount(root) {
+      root.querySelectorAll('input[name=gkind]').forEach((r) => r.addEventListener('change', () => {
+        const kind = root.querySelector('input[name=gkind]:checked').value;
+        root.querySelector('#g-speed-field').style.display = kind === 'speed' ? '' : 'none';
+      }));
+      root.querySelector('#g-speed-field').style.display = 'none';
+      root.querySelector('#g-save').addEventListener('click', async () => {
+        const kind = root.querySelector('input[name=gkind]:checked').value;
+        const payload = {
+          kind,
+          bytes: Math.round(Number(root.querySelector('#g-bytes').value || 0) * 1073741824),
+          valid_days: Number(root.querySelector('#g-days').value || 0),
+          speed_kbps: Number(root.querySelector('#g-speed').value || 0),
+          title: root.querySelector('#g-title').value.trim(),
+          note: root.querySelector('#g-note').value.trim(),
+        };
+        const btn = root.querySelector('#g-save'); btn.dataset.loading = 'true';
+        try {
+          await api(`/api/admin/users/${user.id}/grants`, { method: 'POST', body: payload });
+          toast('券已发放，等待用户使用', 'success'); closeModal();
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
+/* ---------------- admin: announcements ---------------- */
+async function renderAdminAnnouncements() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('公告');
+  let list;
+  try { list = await api('/api/admin/announcements'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  $('#view').innerHTML = `
+    ${adminHead('NOTICES', '公告', '用户登录后会依次弹出；多条同时显示时，最新的一条在最上面。',
+      `<button class="btn btn-primary" data-act="ann-add">${icon('plus')}新建公告</button>`)}
+    <div class="grid g2">
+      ${list.map((a) => `<div class="card card-pad">
+        <div class="row-between"><div class="section-title">${esc(a.title || '（无标题）')}</div>
+          <span class="badge ${a.enabled ? 'badge-green' : 'badge'}">${a.enabled ? '启用' : '停用'}</span></div>
+        <div class="tiny muted" style="margin:8px 0;white-space:pre-wrap;line-height:1.6">${esc((a.body || '').slice(0, 200))}</div>
+        <div class="row wrap" style="gap:6px">
+          <span class="badge">${a.require_seconds ? `须阅读 ${a.require_seconds}s` : '可直接关闭'}</span>
+          <span class="badge">${a.hide_days ? `${a.hide_days} 天内不再弹出` : '每次登录都弹出'}</span>
+        </div>
+        <div class="row" style="gap:8px;margin-top:12px">
+          <button class="btn btn-sm" data-ann-edit="${a.id}">${icon('edit')}编辑</button>
+          <button class="btn btn-sm btn-danger" data-ann-del="${a.id}" style="margin-left:auto">${icon('trash')}</button>
+        </div>
+      </div>`).join('') || `<div class="card card-pad">${emptyState('inbox', '还没有公告', '新建一条公告，用户下次登录即可看到。')}</div>`}
+    </div>`;
+  state.adminAnnouncements = list;
+}
+
+function openAnnouncementEditor(item) {
+  const a = item || { title: '', body: '', enabled: true, require_seconds: 0, hide_days: 0 };
+  openModal({
+    title: item ? '编辑公告' : '新建公告', body: `<div class="stack" style="gap:14px">
+      <div class="field"><label>标题</label><input class="input" id="a-title" value="${esc(a.title)}" placeholder="例如 会员活动"></div>
+      <div class="field"><label>内容</label><textarea class="textarea" id="a-body" style="min-height:120px">${esc(a.body)}</textarea></div>
+      <div class="field-row">
+        <div class="field"><label>倒计时（秒，0 可立即关闭）</label><input class="input" type="number" min="0" max="600" id="a-sec" value="${a.require_seconds}"></div>
+        <div class="field"><label>关闭后多少天不再弹出（0 = 每次登录都弹）</label><input class="input" type="number" min="0" id="a-days" value="${a.hide_days}"></div>
+      </div>
+      <div class="switch-row"><div><div class="sr-title">启用</div></div><label class="switch"><input type="checkbox" id="a-enabled" ${a.enabled ? 'checked' : ''}></label></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="a-save">${icon('check')}保存</button>`,
+    onMount(root) {
+      root.querySelector('#a-save').addEventListener('click', async () => {
+        const payload = {
+          title: root.querySelector('#a-title').value.trim(),
+          body: root.querySelector('#a-body').value.trim(),
+          require_seconds: Number(root.querySelector('#a-sec').value || 0),
+          hide_days: Number(root.querySelector('#a-days').value || 0),
+          enabled: root.querySelector('#a-enabled').checked,
+        };
+        if (!payload.title && !payload.body) { toast('请填写标题或内容', 'error'); return; }
+        try {
+          if (item) await api(`/api/admin/announcements/${item.id}`, { method: 'PUT', body: payload });
+          else await api('/api/admin/announcements', { method: 'POST', body: payload });
+          toast('已保存', 'success'); closeModal(); renderAdminAnnouncements();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    },
+  });
+}
+
+/* ---------------- admin: grants list ---------------- */
+async function renderAdminGrants() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('赠送券');
+  let list;
+  try { list = await api('/api/admin/grants'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  const label = { pending: '待使用', active: '使用中', expired: '已过期' };
+  const cls = { pending: 'badge-amber', active: 'badge-green', expired: 'badge-rose' };
+  $('#view').innerHTML = `
+    ${adminHead('GRANTS', '赠送券', '给用户赠送容量或高速额度；用户需在「我的券」里主动使用才生效。',
+      `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>用户</th><th>类型</th><th>容量</th><th>速度</th><th>状态</th><th>有效期</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+      <tbody>${list.map((g) => `<tr>
+        <td>${esc(g.username || '-')}</td>
+        <td>${esc(g.kind_label)}</td>
+        <td class="nowrap">${esc(g.size_text)}</td>
+        <td class="nowrap">${g.kind === 'speed' ? g.speed_kbps + ' KB/s' : '-'}</td>
+        <td><span class="badge ${cls[g.status] || 'badge'}">${label[g.status] || g.status}</span></td>
+        <td class="tiny muted">${g.expires_at ? new Date(g.expires_at * 1000).toLocaleDateString('zh-CN') : '长期'}</td>
+        <td class="tiny muted">${new Date(g.created_at * 1000).toLocaleDateString('zh-CN')}</td>
+        <td class="th-right"><button class="btn btn-ghost btn-sm" data-grant-del="${g.id}" title="删除">${icon('trash')}</button></td>
+      </tr>`).join('') || `<tr><td colspan="8">${emptyState('ticket', '还没有发放过券')}</td></tr>`}</tbody>
     </table></div></div>`;
 }

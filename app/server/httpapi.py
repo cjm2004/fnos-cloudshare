@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import db
+import grants
 import mailer
 import payments
 import plans
@@ -36,7 +37,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.6.0"
+API_VERSION = "1.7.0"
 
 
 class ApiError(Exception):
@@ -1543,6 +1544,104 @@ class App:
     # internal helpers
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
+    # vouchers (grants) & announcements
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/grants")
+    def my_grants(self, ctx):
+        limits = services.effective_limits(self.user)
+        return {"ok": True, "data": {
+            "grants": grants.list_user_grants(self.user["id"]),
+            "vouchers": limits["vouchers"],
+            "voucher_total_bytes": limits["voucher_quota_bytes"],
+            "voucher_used_bytes": limits["voucher_used_bytes"],
+        }}
+
+    @route("POST", r"/api/grants/(\d+)/activate")
+    def activate_grant(self, ctx, grant_id):
+        try:
+            item = grants.activate(int(grant_id), self.user["id"])
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "grant_error")
+        db.audit("grant.activate", f"grant {grant_id}", actor_id=self.user["id"],
+                 actor_name=self.user["username"], ip=ctx["ip"])
+        return {"ok": True, "data": item}
+
+    @route("GET", r"/api/announcements")
+    def my_announcements(self, ctx):
+        return {"ok": True, "data": grants.announcements_for(self.user["id"])}
+
+    @route("POST", r"/api/announcements/(\d+)/dismiss")
+    def dismiss_announcement(self, ctx, ann_id):
+        try:
+            grants.dismiss(self.user["id"], int(ann_id))
+        except ValueError as exc:
+            raise ApiError(str(exc), 404, "not_found")
+        return {"ok": True}
+
+    @route("GET", r"/api/admin/grants", admin=True)
+    def admin_grants(self, ctx):
+        return {"ok": True, "data": grants.list_grants(200)}
+
+    @route("POST", r"/api/admin/users/(\d+)/grants", admin=True)
+    def admin_grant_create(self, ctx, user_id):
+        body = ctx["body"]
+        user = self._user_by_id(int(user_id))
+        if not user:
+            raise ApiError("用户不存在", 404, "not_found")
+        kind = str(body.get("kind") or "quota")
+        if kind not in grants.KINDS:
+            raise ApiError("券类型无效", 400, "bad_kind")
+        bytes_total = max(0, parse_bytes(body.get("bytes")))
+        speed_kbps = max(0, clamp_int(body.get("speed_kbps"), 0, 10 ** 7, 0))
+        if kind == "speed" and not speed_kbps:
+            raise ApiError("高速券请填写速度（KB/s）", 400, "bad_speed")
+        if not bytes_total:
+            raise ApiError("请填写券的容量", 400, "bad_bytes")
+        days = clamp_int(body.get("valid_days"), 0, 3650, 0)
+        expires_at = int(time.time()) + days * 86400 if days else 0
+        item = grants.create_grant(
+            int(user_id), kind,
+            title=str(body.get("title") or "").strip(),
+            note=str(body.get("note") or "").strip(),
+            bytes_total=bytes_total, speed_kbps=speed_kbps,
+            expires_at=expires_at, created_by=self.user["id"])
+        db.audit("grant.create", f"{user['username']} {kind} {human_size(bytes_total)}",
+                 actor_id=self.user["id"], actor_name=self.user["username"])
+        return {"ok": True, "data": item}
+
+    @route("DELETE", r"/api/admin/grants/(\d+)", admin=True)
+    def admin_grant_delete(self, ctx, grant_id):
+        grants.delete_grant(int(grant_id), self.user["id"])
+        return {"ok": True}
+
+    @route("GET", r"/api/admin/announcements", admin=True)
+    def admin_announcements(self, ctx):
+        return {"ok": True, "data": grants.list_announcements(admin=True)}
+
+    @route("POST", r"/api/admin/announcements", admin=True)
+    def admin_announcement_create(self, ctx):
+        try:
+            item = grants.save_announcement(ctx["body"])
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_announcement")
+        db.audit("announcement.create", item["title"], actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": item}
+
+    @route("PUT", r"/api/admin/announcements/(\d+)", admin=True)
+    def admin_announcement_update(self, ctx, ann_id):
+        try:
+            item = grants.save_announcement(ctx["body"], int(ann_id))
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_announcement")
+        return {"ok": True, "data": item}
+
+    @route("DELETE", r"/api/admin/announcements/(\d+)", admin=True)
+    def admin_announcement_delete(self, ctx, ann_id):
+        grants.delete_announcement(int(ann_id))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------
     # plans & payments
     # ------------------------------------------------------------------
     def _pay_channels(self) -> list[str]:
@@ -1844,9 +1943,10 @@ class App:
 
     def _me_payload(self, user: dict) -> dict[str, Any]:
         settings = db.all_settings()
+        usage = services.usage_summary(user)
         return {
             "user": services.public_user(user),
-            "usage": services.usage_summary(user),
+            "usage": usage,
             "is_admin": user["role"] == "admin",
             "site_name": settings.get("site_name", "云盘共享"),
             "announcement": settings.get("announcement", ""),
@@ -1863,6 +1963,9 @@ class App:
                 "window_minutes": int(settings.get("limit_window_minutes") or 60),
             },
             "plan": plans.plan_status(user),
+            "voucher_count": len(usage.get("vouchers") or []),
+            "voucher_total_bytes": int(usage.get("voucher_quota_bytes") or 0),
+            "voucher_used_bytes": int(usage.get("voucher_used_bytes") or 0),
         }
 
     def _user_by_name(self, username: str) -> dict | None:

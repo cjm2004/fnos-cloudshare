@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import db
+import grants
 import plans
 import services
 from config import cfg
@@ -449,6 +450,7 @@ def _cleanup_loop() -> None:
     while not _STOP.wait(60):
         try:
             plans.sweep_expired()
+            grants.expire_stale()
         except Exception:
             log.warning("plan sweep failed", exc_info=True)
         try:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import db
+import grants
 import worker
 from config import cfg
 from security import sealer
@@ -100,19 +101,25 @@ def plan_active(user: dict) -> bool:
 
 
 def effective_limits(user: dict) -> dict[str, Any]:
-    """Combine the user's base limits with an active plan.
+    """Combine base limits, plan grant and active vouchers.
 
-    Quota is additive (base is consumed first, then the plan grant); other
-    limits take the more permissive side so a plan never reduces access.
-    ``0`` means unlimited, which always wins.
+    Consumption order is 券 → 套餐 → 个人基础, so a voucher is never left
+    unused behind a large base quota. Quota is additive; speed, concurrency,
+    retention and providers take the more permissive side. ``0`` means
+    unlimited and always wins.
     """
     base_quota = int(user.get("quota_bytes") or 0)
     base_speed = int(user.get("speed_kbps") or 0)
     base_tasks = int(user.get("max_tasks") or 0)
     base_days = int(user.get("retention_days") or 0)
     providers = json_field(user.get("allowed_providers"), [])
+    used = db.usage_bytes(user["id"], user.get("quota_period") or "month")
+    vouchers, voucher_total, voucher_used = grants.voucher_breakdown(user["id"], used)
     active = plan_active(user)
     plan_quota = int(user.get("plan_quota_bytes") or 0) if active else 0
+    p_speed = p_tasks = p_days = 0
+    p_prov: list[str] = []
+    plan_used = 0
     if active:
         plan_row = _plan_row(int(user["plan_id"]))
         if plan_row:
@@ -122,30 +129,41 @@ def effective_limits(user: dict) -> dict[str, Any]:
             p_prov = json_field(plan_row.get("allowed_providers"), [])
             if not plan_quota:
                 plan_quota = int(plan_row.get("quota_bytes") or 0)
-            # quota: additive; base 0 means unlimited, so it stays unlimited
-            quota = 0 if base_quota == 0 else base_quota + plan_quota
-            # speed: 0 = unlimited, otherwise the faster setting wins
-            if base_speed == 0 or p_speed == 0:
-                speed = 0
-            else:
-                speed = max(base_speed, p_speed)
-            tasks = 0 if (base_tasks == 0 or p_tasks == 0) else max(base_tasks, p_tasks)
-            days = max(base_days, p_days) if (base_days or p_days) else 0
-            providers = _merge_providers(providers, p_prov)
-        else:
-            # plan record is gone (deleted): keep the stored quota grant but do
-            # not invent unlimited speed/concurrency
-            p_speed = p_tasks = p_days = 0
-            p_prov = []
-            quota = 0 if base_quota == 0 else base_quota + plan_quota
-            speed, tasks, days = base_speed, base_tasks, base_days
+    plan_used = min(max(0, used - voucher_used), plan_quota) if plan_quota else 0
+    base_used = max(0, used - voucher_used - plan_used)
+
+    # quota total
+    if base_quota == 0:
+        quota = 0  # base unlimited
     else:
-        quota, speed, tasks, days = base_quota, base_speed, base_tasks, base_days
+        quota = voucher_total + plan_quota + base_quota
+    # speed: unlimited wins, otherwise the fastest available source
+    speeds = [x for x in (base_speed, p_speed) if x > 0]
+    voucher_speeds = [v["speed_kbps"] for v in vouchers
+                      if v["remaining_bytes"] > 0 and v["speed_kbps"]]
+    unlimited = base_speed == 0 or (active and p_speed == 0)
+    if unlimited:
+        speed = 0
+    else:
+        speed = max(speeds + voucher_speeds) if (speeds or voucher_speeds) else 0
+    tasks = 0 if (base_tasks == 0 or (active and p_tasks == 0)) else max(base_tasks, p_tasks)
+    days = max(base_days, p_days) if (base_days or p_days) else 0
+    providers = _merge_providers(providers, p_prov)
+    remaining = 0
+    if quota:
+        remaining = max(0, quota - used)
     return {
         "quota_bytes": quota,
         "quota_period": user.get("quota_period") or "month",
         "base_quota_bytes": base_quota,
         "plan_quota_bytes": plan_quota,
+        "voucher_quota_bytes": voucher_total,
+        "used_bytes": used,
+        "base_used_bytes": base_used,
+        "plan_used_bytes": plan_used,
+        "voucher_used_bytes": voucher_used,
+        "remaining_bytes": remaining,
+        "vouchers": vouchers,
         "speed_kbps": speed,
         "base_speed_kbps": base_speed,
         "plan_speed_kbps": p_speed if active else 0,
@@ -159,17 +177,14 @@ def effective_limits(user: dict) -> dict[str, Any]:
 def usage_summary(user: dict) -> dict[str, Any]:
     limits = effective_limits(user)
     quota = int(limits["quota_bytes"] or 0)
+    used = int(limits["used_bytes"] or 0)
+    reserved = db.reserved_bytes(user["id"])
     base_quota = int(limits["base_quota_bytes"] or 0)
     plan_quota = int(limits["plan_quota_bytes"] or 0)
-    used = db.usage_bytes(user["id"], user["quota_period"] or "month")
-    reserved = db.reserved_bytes(user["id"])
-    # base bucket is consumed first, the plan grant covers the overflow
-    if base_quota > 0:
-        base_used = min(used, base_quota)
-        plan_used = max(0, used - base_quota)
-    else:
-        base_used = used
-        plan_used = 0
+    voucher_total = int(limits["voucher_quota_bytes"] or 0)
+    base_used = int(limits["base_used_bytes"] or 0)
+    plan_used = int(limits["plan_used_bytes"] or 0)
+    voucher_used = int(limits["voucher_used_bytes"] or 0)
     remaining = max(0, quota - used) if quota > 0 else 0
     percent = min(100.0, round(used * 100.0 / quota, 2)) if quota > 0 else 0.0
     with db.db() as conn:
@@ -188,19 +203,23 @@ def usage_summary(user: dict) -> dict[str, Any]:
         "active_tasks": int(active or 0),
         "speed_kbps": int(limits["speed_kbps"] or 0),
         "max_tasks": int(limits["max_tasks"] or 0),
+        "retention_days": int(limits["retention_days"] or 0),
         "used_text": human_size(used),
         "quota_text": human_size(quota) if quota else "不限",
         "remaining_text": human_size(remaining) if quota else "不限",
         "base_quota_bytes": base_quota,
-        "plan_quota_bytes": plan_quota,
-        "base_used_bytes": base_used,
-        "plan_used_bytes": plan_used,
         "base_quota_text": human_size(base_quota) if base_quota else "不限",
+        "base_used_bytes": base_used,
+        "plan_quota_bytes": plan_quota,
         "plan_quota_text": human_size(plan_quota) if plan_quota else "",
-        "base_remaining_bytes": max(0, base_quota - base_used) if base_quota else 0,
-        "plan_remaining_bytes": (max(0, plan_quota - plan_used) if plan_quota else 0),
+        "plan_used_bytes": plan_used,
+        "plan_remaining_bytes": max(0, plan_quota - plan_used) if plan_quota else 0,
+        "voucher_quota_bytes": voucher_total,
+        "voucher_quota_text": human_size(voucher_total) if voucher_total else "",
+        "voucher_used_bytes": voucher_used,
+        "voucher_remaining_bytes": max(0, voucher_total - voucher_used) if voucher_total else 0,
+        "vouchers": limits["vouchers"],
         "plan_active": bool(limits["plan_active"]),
-        "retention_days": int(limits["retention_days"] or 0),
     }
 
 
