@@ -192,7 +192,7 @@ def _execute(task_id: str) -> None:
         settings = db.all_settings()
         limits = services.effective_limits(user)
         quota = int(limits["quota_bytes"] or 0)
-        used = db.usage_bytes(user["id"], user["quota_period"] or "month")
+        used = db.usage_bytes_cycle(user)
         reserved = db.reserved_bytes(user["id"])
         if quota > 0 and used + reserved + total > quota:
             remain = max(0, quota - used - reserved)

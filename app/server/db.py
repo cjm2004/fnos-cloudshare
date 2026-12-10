@@ -21,7 +21,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "announcement": "",
     "register_mode": "invite",  # closed | invite | open
     "default_quota_bytes": 0,
-    "default_quota_period": "month",  # day | month | total
+    "default_quota_days": 30,  # 0 = 长期不重置
     "default_speed_kbps": 0,
     "default_max_tasks": 2,
     "default_retention_days": 7,
@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS users (
     allowed_providers TEXT NOT NULL DEFAULT '["quark","baidu","webdav","pan123","baidu_fnos"]',
     quota_bytes INTEGER NOT NULL DEFAULT 0,
     quota_period TEXT NOT NULL DEFAULT 'month',
+    quota_days INTEGER NOT NULL DEFAULT 30,
+    quota_anchor_at INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     max_tasks INTEGER NOT NULL DEFAULT 2,
     retention_days INTEGER NOT NULL DEFAULT 7,
@@ -373,6 +375,8 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("plan_expires_at", "INTEGER NOT NULL DEFAULT 0"),
             ("plan_previous", "TEXT NOT NULL DEFAULT '{}'"),
             ("plan_quota_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("quota_days", "INTEGER NOT NULL DEFAULT 30"),
+            ("quota_anchor_at", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in user_cols:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
@@ -384,6 +388,26 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
         # New providers are enabled for existing administrators, while
         # ordinary users keep their current restrictions until an admin
         # explicitly grants the provider.
+        # Migrate the old day/month/total enum to a custom day count.
+        try:
+            for row in conn.execute(
+                    "SELECT id, quota_period, quota_days, quota_anchor_at, created_at FROM users"):
+                period = str(row["quota_period"] or "month")
+                mapped = {"day": 1, "month": 30, "total": 0}.get(period)
+                days = int(row["quota_days"] or 0)
+                anchor = int(row["quota_anchor_at"] or 0)
+                changed = False
+                if mapped is not None and days == 30 and period != "month":
+                    days = mapped
+                    changed = True
+                if days > 0 and not anchor:
+                    anchor = int(row["created_at"] or time.time())
+                    changed = True
+                if changed:
+                    conn.execute("UPDATE users SET quota_days=?, quota_anchor_at=? WHERE id=?",
+                                 (days, anchor, row["id"]))
+        except (sqlite3.Error, TypeError, ValueError):
+            pass
         try:
             for row in conn.execute("SELECT id, allowed_providers FROM users WHERE role='admin'"):
                 allowed = json.loads(row["allowed_providers"] or "[]")
@@ -417,9 +441,9 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
                 now = int(time.time())
                 conn.execute(
                     "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
-                    "quota_bytes,quota_period,speed_kbps,max_tasks,retention_days,note) "
-                    "VALUES (?,?,'admin',?,'[\"quark\",\"baidu\",\"webdav\",\"pan123\",\"baidu_fnos\"]',0,'total',0,0,0,'')",
-                    (admin_username, admin_hash, now),
+                    "quota_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,retention_days,note) "
+                    "VALUES (?,?,'admin',?,'[\"quark\",\"baidu\",\"webdav\",\"pan123\",\"baidu_fnos\"]',0,0,?,0,0,0,'')",
+                    (admin_username, admin_hash, now, now),
                 )
 
 
@@ -490,7 +514,39 @@ def period_start(period: str, now: int | None = None) -> int:
     return 0
 
 
-def usage_bytes(user_id: int, period: str) -> int:
+def quota_cycle_start(user: dict, now: int | None = None) -> int:
+    """Start of the user's current quota cycle (custom day count).
+
+    0 means the quota never resets, so the whole history counts.
+    """
+    days = int(user.get("quota_days") or 0)
+    if days <= 0:
+        return 0
+    now = int(now or time.time())
+    anchor = int(user.get("quota_anchor_at") or 0) or int(user.get("created_at") or now)
+    span = days * 86400
+    if now - anchor >= span:
+        steps = (now - anchor) // span
+        anchor += steps * span
+        try:
+            with db() as conn:
+                conn.execute("UPDATE users SET quota_anchor_at=? WHERE id=?",
+                             (anchor, user["id"]))
+        except sqlite3.Error:
+            pass
+    return anchor
+
+
+def usage_bytes_cycle(user: dict) -> int:
+    start = quota_cycle_start(user)
+    with db() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(bytes),0) AS s FROM usage_ledger "
+            "WHERE user_id=? AND created_at>=?", (user["id"], start)).fetchone()
+    return int(row["s"] or 0)
+
+
+def usage_bytes(user_id: int, period: str = "month") -> int:
     start = period_start(period)
     with db() as conn:
         row = conn.execute(

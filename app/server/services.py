@@ -14,6 +14,16 @@ from config import cfg
 from security import sealer
 from util import human_size
 
+def quota_cycle_text(days: Any) -> str:
+    try:
+        days = int(days or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days <= 0:
+        return "长期"
+    return f"{days} 天"
+
+
 STATUS_TEXT = {
     "pending": "排队中",
     "resolving": "解析中",
@@ -55,7 +65,7 @@ def public_user(user: dict) -> dict[str, Any]:
         "allowed_providers": json_field(user["allowed_providers"], []),
         # base values only; the effective (base + plan) numbers come from usage
         "quota_bytes": int(user["quota_bytes"] or 0),
-        "quota_period": user["quota_period"] or "month",
+        "quota_days": int(user.get("quota_days") or 0),
         "speed_kbps": int(user["speed_kbps"] or 0),
         "max_tasks": int(user["max_tasks"] or 0),
         "retention_days": int(user["retention_days"] or 0),
@@ -113,7 +123,7 @@ def effective_limits(user: dict) -> dict[str, Any]:
     base_tasks = int(user.get("max_tasks") or 0)
     base_days = int(user.get("retention_days") or 0)
     providers = json_field(user.get("allowed_providers"), [])
-    used = db.usage_bytes(user["id"], user.get("quota_period") or "month")
+    used = db.usage_bytes_cycle(user)
     vouchers, voucher_total, voucher_used = grants.voucher_breakdown(user["id"], used)
     active = plan_active(user)
     plan_quota = int(user.get("plan_quota_bytes") or 0) if active else 0
@@ -154,7 +164,8 @@ def effective_limits(user: dict) -> dict[str, Any]:
         remaining = max(0, quota - used)
     return {
         "quota_bytes": quota,
-        "quota_period": user.get("quota_period") or "month",
+        "quota_days": int(user.get("quota_days") or 0),
+        "quota_anchor_at": db.quota_cycle_start(user),
         "base_quota_bytes": base_quota,
         "plan_quota_bytes": plan_quota,
         "voucher_quota_bytes": voucher_total,
@@ -195,7 +206,8 @@ def usage_summary(user: dict) -> dict[str, Any]:
         ).fetchone()[0]
     return {
         "quota_bytes": quota,
-        "quota_period": user["quota_period"] or "month",
+        "quota_days": int(user.get("quota_days") or 0),
+        "quota_cycle_text": quota_cycle_text(user.get("quota_days")),
         "used_bytes": used,
         "reserved_bytes": reserved,
         "remaining_bytes": remaining,

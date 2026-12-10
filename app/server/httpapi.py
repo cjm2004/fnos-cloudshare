@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.8.0"
+API_VERSION = "1.8.1"
 
 
 class ApiError(Exception):
@@ -472,7 +472,7 @@ class App:
             defaults = {
                 "allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
                 "quota_bytes": int(settings.get("default_quota_bytes") or 0),
-                "quota_period": settings.get("default_quota_period", "month"),
+                "quota_days": int(settings.get("default_quota_days") or 0),
                 "speed_kbps": int(settings.get("default_speed_kbps") or 0),
                 "max_tasks": int(settings.get("default_max_tasks") or 2),
                 "retention_days": int(settings.get("default_retention_days") or 7),
@@ -484,11 +484,11 @@ class App:
                 with db.db() as conn:
                     cur = conn.execute(
                         "INSERT INTO users(username,password_hash,role,created_at,email,"
-                        "allowed_providers,quota_bytes,quota_period,speed_kbps,max_tasks,"
-                        "retention_days,note) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?)",
+                        "allowed_providers,quota_bytes,quota_days,quota_anchor_at,speed_kbps,"
+                        "max_tasks,retention_days,note) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?)",
                         (username, hash_password(secrets.token_urlsafe(24)), now, addr,
                          json.dumps(defaults["allowed_providers"], ensure_ascii=False),
-                         int(defaults["quota_bytes"]), defaults["quota_period"],
+                         int(defaults["quota_bytes"]), int(defaults["quota_days"]), now,
                          int(defaults["speed_kbps"]), int(defaults["max_tasks"]),
                          int(defaults["retention_days"]), ""))
                     user_id = cur.lastrowid
@@ -600,7 +600,7 @@ class App:
         defaults = {
             "allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
             "quota_bytes": int(settings.get("default_quota_bytes") or 0),
-            "quota_period": settings.get("default_quota_period", "month"),
+            "quota_days": int(settings.get("default_quota_days") or 0),
             "speed_kbps": int(settings.get("default_speed_kbps") or 0),
             "max_tasks": int(settings.get("default_max_tasks") or 2),
             "retention_days": int(settings.get("default_retention_days") or 7),
@@ -611,11 +611,11 @@ class App:
             with db.db() as conn:
                 cur = conn.execute(
                     "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
-                    "quota_bytes,quota_period,speed_kbps,max_tasks,retention_days,note) "
-                    "VALUES (?,?,'user',?,?,?,?,?,?,?,?)",
+                    "quota_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,retention_days,note) "
+                    "VALUES (?,?,'user',?,?,?,?,?,?,?,?,?)",
                     (username, hash_password(password), now,
                      json.dumps(defaults["allowed_providers"], ensure_ascii=False),
-                     int(defaults["quota_bytes"]), defaults["quota_period"],
+                     int(defaults["quota_bytes"]), int(defaults["quota_days"]), now,
                      int(defaults["speed_kbps"]), int(defaults["max_tasks"]),
                      int(defaults["retention_days"]), ""),
                 )
@@ -1226,14 +1226,15 @@ class App:
         if self._user_by_name(username):
             raise ApiError("用户名已存在", 409, "username_taken")
         values = self._user_fields(body)
+        now = int(time.time())
         with db.db() as conn:
             cur = conn.execute(
                 "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
-                "quota_bytes,quota_period,speed_kbps,max_tasks,retention_days,note,enabled) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "quota_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,retention_days,note,enabled) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (username, hash_password(password), "admin" if body.get("role") == "admin" else "user",
-                 int(time.time()), json.dumps(values["allowed_providers"]),
-                 values["quota_bytes"], values["quota_period"], values["speed_kbps"],
+                 now, json.dumps(values["allowed_providers"]),
+                 values["quota_bytes"], values["quota_days"], now, values["speed_kbps"],
                  values["max_tasks"], values["retention_days"], values["note"],
                  1 if body.get("enabled", True) else 0),
             )
@@ -1270,6 +1271,9 @@ class App:
             fields["password_hash"] = hash_password(str(body["password"]))
         if "allowed_providers" in fields:
             fields["allowed_providers"] = json.dumps(fields["allowed_providers"], ensure_ascii=False)
+        if "quota_days" in body:
+            # restart the cycle so the change takes effect immediately
+            fields["quota_anchor_at"] = int(time.time())
         if not fields:
             raise ApiError("没有需要更新的内容", 400, "empty")
         sets = ", ".join(f"{k}=?" for k in fields)
@@ -1325,7 +1329,7 @@ class App:
         max_uses = clamp_int(body.get("max_uses"), 1, 9999, 1)
         hours = clamp_int(body.get("expires_hours"), 0, 8760, 0)
         config = {}
-        for key in ("allowed_providers", "quota_bytes", "quota_period", "speed_kbps",
+        for key in ("allowed_providers", "quota_bytes", "quota_days", "speed_kbps",
                     "max_tasks", "retention_days"):
             if key in body and body[key] not in (None, ""):
                 config[key] = body[key]
@@ -1427,7 +1431,7 @@ class App:
         body = ctx["body"]
         current = db.all_settings()
         updates: dict[str, Any] = {}
-        string_fields = ("site_name", "announcement", "register_mode", "quota_period")
+        string_fields = ("site_name", "announcement", "register_mode")
         for key in ("site_name", "announcement"):
             if key in body:
                 updates[key] = str(body[key])[:200]
@@ -1443,11 +1447,8 @@ class App:
         for key in ("default_max_tasks", "default_retention_days", "worker_concurrency"):
             if key in body:
                 updates[key] = clamp_int(body[key], 0, 3650, int(current.get(key, 0) or 0))
-        if "default_quota_period" in body:
-            period = str(body["default_quota_period"])
-            if period not in ("day", "month", "total"):
-                raise ApiError("配额周期无效", 400, "bad_period")
-            updates["default_quota_period"] = period
+        if "default_quota_days" in body:
+            updates["default_quota_days"] = clamp_int(body.get("default_quota_days"), 0, 3650, 30)
         if "allow_user_delete" in body:
             updates["allow_user_delete"] = bool(body["allow_user_delete"])
         if "auto_update" in body:
@@ -2113,13 +2114,11 @@ class App:
         if allowed is None:
             allowed = services.json_field(existing.get("allowed_providers"), ["quark", "baidu", "webdav", "pan123", "baidu_fnos"])
         allowed = [p for p in allowed if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
-        period = str(body.get("quota_period", existing.get("quota_period", "month")))
-        if period not in ("day", "month", "total"):
-            period = "month"
+        days = clamp_int(body.get("quota_days", existing.get("quota_days", 30)), 0, 3650, 30)
         return {
             "allowed_providers": allowed,
             "quota_bytes": max(0, parse_bytes(body.get("quota_bytes", existing.get("quota_bytes", 0)))),
-            "quota_period": period,
+            "quota_days": days,
             "speed_kbps": clamp_int(body.get("speed_kbps", existing.get("speed_kbps", 0)),
                                     0, 10_000_000, 0),
             "max_tasks": clamp_int(body.get("max_tasks", existing.get("max_tasks", 2)), 0, 100, 2),

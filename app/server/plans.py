@@ -63,7 +63,7 @@ def get_plan(plan_id: int):
 # --------------------------------------------------------------------------
 # entitlements
 # --------------------------------------------------------------------------
-ENTITLEMENT_FIELDS = ("quota_bytes", "quota_period", "speed_kbps", "max_tasks",
+ENTITLEMENT_FIELDS = ("quota_bytes", "quota_days", "speed_kbps", "max_tasks",
                       "retention_days", "allowed_providers")
 
 

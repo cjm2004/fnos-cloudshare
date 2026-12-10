@@ -148,8 +148,10 @@ function countdown(ts) {
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时后`;
   return `${Math.floor(diff / 86400)} 天 ${Math.floor((diff % 86400) / 3600)} 小时后`;
 }
-function periodText(p) {
-  return { day: '每天', month: '每月', total: '长期' }[p] || '每月';
+function quotaCycleText(days) {
+  const n = Number(days || 0);
+  if (!n) return '长期';
+  return `${n} 天`;
 }
 function providerLabel(p) {
   return { quark: '夸克网盘', baidu: '百度网盘', webdav: 'WebDAV',
@@ -806,7 +808,7 @@ async function renderDashboard() {
           <div class="quota-ring-label"><div class="quota-pct">${u.quota_bytes ? (u.percent > 0 && u.percent < 1 ? '&lt;1' : Math.round(u.percent)) : '∞'}<small>${u.quota_bytes ? '%' : ''}</small></div><div class="tiny muted">${u.quota_bytes ? '已用配额' : '无限配额'}</div></div>
         </div>
         <div class="quota-meta">
-          <div class="quota-title">${periodText(u.quota_period)}下载配额</div>
+          <div class="quota-title">${quotaCycleText(u.quota_days)}下载配额${u.quota_days ? '' : '（不重置）'}</div>
           <div class="quota-numbers">${esc(u.used_text)} <span class="of">/ ${esc(u.quota_text)}</span></div>
           <div class="quota-sub">${u.quota_bytes ? `剩余 ${esc(u.remaining_text)}${u.reserved_bytes ? ` · 进行中预留 ${fmtBytes(u.reserved_bytes)}` : ''}` : '管理员未限制你的下载总量'}</div>
           ${(u.voucher_quota_bytes || u.plan_quota_bytes) ? `<div class="quota-sub">${[
@@ -930,7 +932,7 @@ function renderAccount() {
         </div>
       </div>
       <div class="card card-pad">
-        <div class="row-between"><div class="section-title">${icon('chart')}本期用量</div><span class="badge badge-accent">${periodText(me.quota_period)}</span></div>
+        <div class="row-between"><div class="section-title">${icon('chart')}本期用量</div><span class="badge badge-accent">${quotaCycleText(me.quota_days)}</span></div>
         <div class="quota-numbers" style="font-size:26px">${esc(u.used_text || '0 B')} <span class="of">/ ${esc(u.quota_text || '不限')}</span></div>
         <div class="meter ${u.percent > 90 ? 'danger' : u.percent > 70 ? 'warn' : ''}" style="margin:12px 0"><span style="width:${Math.min(100, u.percent || 0)}%"></span></div>
         <div class="kv"><span class="k">限速</span><span class="v">${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span></div>
@@ -1647,7 +1649,7 @@ function openUserModal(user = null) {
     </div>
     <div class="field-row mt12">
       <div class="field"><label>配额（GB，0 为不限）</label><input class="input" type="number" step="0.1" min="0" id="u-quota" value="${user ? (user.quota_bytes ? fmtGB(user.quota_bytes) : '0') : '20'}"></div>
-      <div class="field"><label>配额周期</label><select class="select" id="u-period">${['month', 'day', 'total'].map((p) => `<option value="${p}" ${((user?.quota_period) || 'month') === p ? 'selected' : ''}>${periodText(p)}</option>`).join('')}</select></div>
+      <div class="field"><label>周期天数（0 = 长期不重置）</label><input class="input" type="number" min="0" max="3650" id="u-period" value="${user ? (user.quota_days || 0) : 30}"><div class="hint">按天数循环，到期自动归零重新计算已用配额。</div></div>
     </div>
     <div class="field-row mt12">
       <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" type="number" min="0" id="u-speed" value="${user?.speed_kbps || 0}"></div>
@@ -1671,7 +1673,7 @@ function openUserModal(user = null) {
           username: root.querySelector('#u-username').value.trim(),
           allowed_providers: providers,
           quota_bytes: Math.round(Number(root.querySelector('#u-quota').value || 0) * (1024 ** 3)),
-          quota_period: root.querySelector('#u-period').value,
+          quota_days: Number(root.querySelector('#u-period').value || 0),
           speed_kbps: Number(root.querySelector('#u-speed').value || 0),
           max_tasks: Number(root.querySelector('#u-max').value || 0),
           retention_days: Number(root.querySelector('#u-retention').value || 7),
@@ -1724,7 +1726,7 @@ async function renderAdminInvites() {
         <div class="field"><label>可使用次数</label><input class="input" type="number" min="1" max="9999" id="inv-uses" value="1"></div>
         <div class="field"><label>有效期（小时，0 长期）</label><input class="input" type="number" min="0" id="inv-hours" value="72"></div>
         <div class="field"><label>预设配额（GB，0 不限）</label><input class="input" type="number" min="0" step="0.1" id="inv-quota" value="20"></div>
-        <div class="field"><label>配额周期</label><select class="select" id="inv-period"><option value="month">每月</option><option value="day">每天</option><option value="total">长期</option></select></div>
+        <div class="field"><label>周期天数（0 = 长期）</label><input class="input" type="number" min="0" max="3650" id="inv-period" value="30"></div>
         <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" type="number" min="0" id="inv-speed" value="0"></div>
         <div class="field"><label>最大并发</label><input class="input" type="number" min="0" id="inv-max" value="2"></div>
       </div>
@@ -1745,7 +1747,7 @@ async function createInvite() {
     max_uses: Number($('#inv-uses').value || 1),
     expires_hours: Number($('#inv-hours').value || 0),
     quota_bytes: Math.round(Number($('#inv-quota').value || 0) * (1024 ** 3)),
-    quota_period: $('#inv-period').value,
+    quota_days: Number($('#inv-period').value || 0),
     speed_kbps: Number($('#inv-speed').value || 0),
     max_tasks: Number($('#inv-max').value || 0),
   };
@@ -1878,7 +1880,7 @@ async function renderAdminStorage() {
       </div></div>
       <div class="card"><div class="card-head"><div class="section-title">${icon('users')}默认限额</div></div><div class="card-body stack" style="gap:14px">
         <div class="field-row"><div class="field"><label>默认配额（GB）</label><input class="input" type="number" min="0" step="0.1" data-set="default_quota_bytes" data-kind="gb" value="${s.default_quota_bytes ? fmtGB(s.default_quota_bytes) : 0}"></div>
-          <div class="field"><label>周期</label><select class="select" data-set="default_quota_period">${['month', 'day', 'total'].map((p) => `<option value="${p}" ${s.default_quota_period === p ? 'selected' : ''}>${periodText(p)}</option>`).join('')}</select></div></div>
+          <div class="field"><label>周期天数（0 = 长期）</label><input class="input" type="number" min="0" max="3650" data-set="default_quota_days" data-kind="num" value="${s.default_quota_days ?? 30}"></div></div>
         <div class="field-row"><div class="field"><label>默认限速（KB/s）</label><input class="input" type="number" min="0" data-set="default_speed_kbps" data-kind="num" value="${s.default_speed_kbps || 0}"></div>
           <div class="field"><label>默认并发</label><input class="input" type="number" min="0" data-set="default_max_tasks" data-kind="num" value="${s.default_max_tasks || 2}"></div></div>
         <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" data-set="default_retention_days" data-kind="num" value="${s.default_retention_days || 7}"></div>
