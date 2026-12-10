@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "register_mode": "invite",  # closed | invite | open
     "default_quota_bytes": 0,
     "default_quota_days": 30,  # 0 = 长期不重置
+    "default_allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
     "default_speed_kbps": 0,
     "default_max_tasks": 2,
     "default_retention_days": 7,

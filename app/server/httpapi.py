@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.8.1"
+API_VERSION = "1.8.2"
 
 
 class ApiError(Exception):
@@ -470,7 +470,7 @@ class App:
         if not user:
             preset = services.json_field(invite["config"], {}) if invite else {}
             defaults = {
-                "allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
+                "allowed_providers": self._default_providers(settings),
                 "quota_bytes": int(settings.get("default_quota_bytes") or 0),
                 "quota_days": int(settings.get("default_quota_days") or 0),
                 "speed_kbps": int(settings.get("default_speed_kbps") or 0),
@@ -598,7 +598,7 @@ class App:
         if self._user_by_name(username):
             raise ApiError("用户名已被占用", 409, "username_taken")
         defaults = {
-            "allowed_providers": ["quark", "baidu", "webdav", "pan123", "baidu_fnos"],
+            "allowed_providers": self._default_providers(settings),
             "quota_bytes": int(settings.get("default_quota_bytes") or 0),
             "quota_days": int(settings.get("default_quota_days") or 0),
             "speed_kbps": int(settings.get("default_speed_kbps") or 0),
@@ -1331,8 +1331,15 @@ class App:
         config = {}
         for key in ("allowed_providers", "quota_bytes", "quota_days", "speed_kbps",
                     "max_tasks", "retention_days"):
-            if key in body and body[key] not in (None, ""):
-                config[key] = body[key]
+            value = body.get(key)
+            if value in (None, "", []):
+                continue
+            if key == "allowed_providers":
+                value = [str(p) for p in value
+                         if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
+                if not value:
+                    continue
+            config[key] = value
         if "quota_bytes" in config:
             config["quota_bytes"] = parse_bytes(config["quota_bytes"])
         now = int(time.time())
@@ -1447,6 +1454,15 @@ class App:
         for key in ("default_max_tasks", "default_retention_days", "worker_concurrency"):
             if key in body:
                 updates[key] = clamp_int(body[key], 0, 3650, int(current.get(key, 0) or 0))
+        if "default_allowed_providers" in body:
+            raw = body.get("default_allowed_providers")
+            if isinstance(raw, str):
+                raw = [x for x in raw.replace(",", " ").split() if x]
+            allowed = [str(p) for p in (raw or [])
+                       if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
+            if not allowed:
+                raise ApiError("默认可用网盘至少要选一个", 400, "bad_providers")
+            updates["default_allowed_providers"] = allowed
         if "default_quota_days" in body:
             updates["default_quota_days"] = clamp_int(body.get("default_quota_days"), 0, 3650, 30)
         if "allow_user_delete" in body:
@@ -2108,11 +2124,20 @@ class App:
             return None
         return invite
 
+    def _default_providers(self, settings: dict[str, Any] | None = None) -> list[str]:
+        settings = settings or db.all_settings()
+        allowed = services.json_field(
+            settings.get("default_allowed_providers"),
+            ["quark", "baidu", "webdav", "pan123", "baidu_fnos"])
+        allowed = [p for p in allowed if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
+        return allowed or ["quark"]
+
     def _user_fields(self, body: dict, existing: dict | None = None) -> dict[str, Any]:
         existing = existing or {}
         allowed = body.get("allowed_providers", None)
         if allowed is None:
-            allowed = services.json_field(existing.get("allowed_providers"), ["quark", "baidu", "webdav", "pan123", "baidu_fnos"])
+            allowed = services.json_field(existing.get("allowed_providers"),
+                                          self._default_providers())
         allowed = [p for p in allowed if p in ("quark", "baidu", "webdav", "pan123", "baidu_fnos")]
         days = clamp_int(body.get("quota_days", existing.get("quota_days", 30)), 0, 3650, 30)
         return {

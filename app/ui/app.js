@@ -1729,6 +1729,11 @@ async function renderAdminInvites() {
         <div class="field"><label>周期天数（0 = 长期）</label><input class="input" type="number" min="0" max="3650" id="inv-period" value="30"></div>
         <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" type="number" min="0" id="inv-speed" value="0"></div>
         <div class="field"><label>最大并发</label><input class="input" type="number" min="0" id="inv-max" value="2"></div>
+        <div class="field"><label>可用网盘</label>
+          <div class="row wrap" style="gap:10px" id="inv-providers">
+            ${['quark', 'baidu', 'baidu_fnos', 'pan123', 'webdav'].map((p) => `<label class="check"><input type="checkbox" value="${p}" checked> ${providerLabel(p)}</label>`).join('')}
+          </div>
+          <div class="hint">不勾选则使用「存储与默认」里的默认可用网盘。</div></div>
       </div>
       <button class="btn btn-primary mt16" data-act="invite-create">${icon('ticket')}生成邀请码</button>
     </div>
@@ -1748,6 +1753,11 @@ async function createInvite() {
     expires_hours: Number($('#inv-hours').value || 0),
     quota_bytes: Math.round(Number($('#inv-quota').value || 0) * (1024 ** 3)),
     quota_days: Number($('#inv-period').value || 0),
+    allowed_providers: (() => {
+      const box = document.getElementById('inv-providers');
+      if (!box) return [];
+      return Array.from(box.querySelectorAll('input[type=checkbox]')).filter((x) => x.checked).map((x) => x.value);
+    })(),
     speed_kbps: Number($('#inv-speed').value || 0),
     max_tasks: Number($('#inv-max').value || 0),
   };
@@ -1796,6 +1806,12 @@ async function renderAdminTasks() {
 /* ------------------------------------------------------------------ */
 function collectSettings(root = document) {
   const out = {};
+  const groups = new Set();
+  root.querySelectorAll('[data-list]').forEach((el) => groups.add(el.dataset.list));
+  groups.forEach((name) => {
+    out[name] = Array.from(root.querySelectorAll(`[data-list="${name}"]`))
+      .filter((x) => x.checked).map((x) => x.value);
+  });
   root.querySelectorAll('[data-set]').forEach((el) => {
     const kind = el.dataset.kind || 'text';
     let value;
@@ -1884,6 +1900,11 @@ async function renderAdminStorage() {
         <div class="field-row"><div class="field"><label>默认限速（KB/s）</label><input class="input" type="number" min="0" data-set="default_speed_kbps" data-kind="num" value="${s.default_speed_kbps || 0}"></div>
           <div class="field"><label>默认并发</label><input class="input" type="number" min="0" data-set="default_max_tasks" data-kind="num" value="${s.default_max_tasks || 2}"></div></div>
         <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" data-set="default_retention_days" data-kind="num" value="${s.default_retention_days || 7}"></div>
+        <div class="field"><label>默认可用网盘</label>
+          <div class="row wrap" style="gap:10px">
+            ${['quark', 'baidu', 'baidu_fnos', 'pan123', 'webdav'].map((p) => `<label class="check"><input type="checkbox" data-list="default_allowed_providers" value="${p}" ${((s.default_allowed_providers || []).includes(p)) ? 'checked' : ''}> ${providerLabel(p)}</label>`).join('')}
+          </div>
+          <div class="hint">新注册用户与邮箱登录新账号默认获得这些网盘权限；邀请码可在生成时单独指定。</div></div>
         <div class="field"><label>全站限速（KB/s，0 不限）</label><input class="input" type="number" min="0" data-set="global_speed_kbps" data-kind="num" value="${s.global_speed_kbps || 0}"><div class="hint">与用户限速取较小值。</div></div>
       </div></div>
       <div class="card"><div class="card-head"><div class="section-title">${icon('settings')}运行</div></div><div class="card-body stack" style="gap:14px">
