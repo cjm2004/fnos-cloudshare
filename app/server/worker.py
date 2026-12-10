@@ -250,10 +250,23 @@ def _execute(task_id: str) -> None:
                 part.unlink(missing_ok=True)
                 offset = 0
             _mark_file(row["id"], "downloading", offset, remote.size)
-            ok = _download(
-                provider, remote, part, offset, task_id, row["id"],
-                lambda current, base=done_bytes: _bump(task_id, base + current),
-            )
+            # Providers that already hold the file locally can move it into
+            # place instead of streaming it a second time.
+            moved = False
+            if offset == 0:
+                try:
+                    moved = bool(provider.localize(remote, part))
+                except Exception:
+                    log.warning("localize failed for %s", remote.relpath, exc_info=True)
+                    moved = False
+            if moved:
+                ok = True
+                _bump(task_id, done_bytes + (part.stat().st_size if part.exists() else 0))
+            else:
+                ok = _download(
+                    provider, remote, part, offset, task_id, row["id"],
+                    lambda current, base=done_bytes: _bump(task_id, base + current),
+                )
             if not ok:
                 _cleanup_remote(provider, prepared)
                 return

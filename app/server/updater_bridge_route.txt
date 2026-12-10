@@ -1,0 +1,10 @@
+            if path == "/api/install-cloudshare":
+                remote = str(self.client_address[0] or "")
+                if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                    return self.send_error_json("只允许本机调用", 403)
+                if not cloudshare_install_token_ok(self.headers):
+                    return self.send_error_json("安装令牌无效", 401)
+                try:
+                    return self.send_json(install_cloudshare_update(body))
+                except Exception as exc:
+                    return self.send_error_json(str(exc), 500)

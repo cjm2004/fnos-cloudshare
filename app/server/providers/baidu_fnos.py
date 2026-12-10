@@ -292,8 +292,12 @@ class BaiduFnosProvider(Provider):
             files = [p for p in target.rglob("*") if p.is_file()] if target.exists() else []
             done = sum(p.stat().st_size for p in files)
             elapsed = time.time() - started_at
+            # instantaneous rate over the last sample keeps the message honest
+            # while the P2P engine is still in its connect/queue phase
             if done:
-                speed = done / max(1.0, elapsed)
+                speed = (done - max(0, last_total)) / 2.0 if last_total >= 0 else done / max(1.0, elapsed)
+                if speed < 0:
+                    speed = 0.0
                 self._tick(
                     progress,
                     f"飞牛百度网盘 P2P 下载中 {done * 100 // max(1, total)}%"
@@ -333,6 +337,26 @@ class BaiduFnosProvider(Provider):
             raise ProviderError("飞牛百度网盘下载目录为空", "empty")
         return Prepared(title=title, files=remote_files, remote_tmp=str(target),
                         meta={"target": str(target)})
+
+    def localize(self, remote: RemoteFile, dest) -> bool:
+        """Move the file the official app downloaded instead of copying it."""
+        src = str((remote.extra or {}).get("local_path") or remote.remote_path or "")
+        if not src:
+            return False
+        try:
+            src_path = Path(src)
+            if not src_path.is_file():
+                return False
+        except OSError:
+            return False
+        # Only rename within the same filesystem.  It is atomic and avoids a
+        # second full copy of the payload; cross-device moves fall back to the
+        # normal streaming path so a failure never leaves a half file.
+        try:
+            os.replace(str(src_path), str(dest))
+            return True
+        except OSError:
+            return False
 
     def open(self, remote: RemoteFile, offset: int = 0):
         path = str((remote.extra or {}).get("local_path") or remote.remote_path)

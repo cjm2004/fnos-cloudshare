@@ -125,7 +125,9 @@ def install() -> dict[str, Any]:
         try:
             token = Path(TOKEN_FILE).read_text(encoding="ascii").strip()
         except OSError as exc:
-            raise RuntimeError("无法读取应用更新器的安装令牌，请确认已安装应用更新管理器") from exc
+            raise RuntimeError(
+                "无法读取应用更新器的安装令牌。请确认已安装「应用更新管理器」，"
+                "并在 upgrade 后重新应用 updater-integration 补丁。") from exc
         if not token:
             raise RuntimeError("应用更新器的安装令牌为空")
         result = _post_json(_manager_url("/api/install-cloudshare"),
@@ -135,8 +137,13 @@ def install() -> dict[str, Any]:
         return {"ok": True, "version": str(result.get("version") or ""),
                 "restart": bool(result.get("restart", True))}
     except Exception as exc:
-        log.warning("update install failed: %s", exc)
-        return {"ok": False, "error": str(exc)}
+        message = str(exc)
+        if "404" in message or "接口不存在" in message:
+            message = ("应用更新管理器缺少 cloudshare 安装接口（可能被升级覆盖）。"
+                       "请在 /文件/项目/fpk/cloudshare/updater-integration 重新应用补丁，"
+                       "或手动安装最新 FPK。")
+        log.warning("update install failed: %s", message)
+        return {"ok": False, "error": message}
     finally:
         with _LOCK:
             _INSTALLING = False

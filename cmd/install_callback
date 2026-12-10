@@ -6,6 +6,7 @@ APP_USER="${TRIM_USERNAME:-cloudshare}"
 APP_GROUP="${TRIM_GROUPNAME:-${APP_USER}}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/cloudshare/var}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/cloudshare/etc}"
+APP_DIR="${TRIM_APPDEST:-/var/apps/cloudshare/target}"
 LOG_FILE="${VAR_DIR}/logs/install.log"
 
 mkdir -p "${VAR_DIR}/logs" "${VAR_DIR}/storage" "${ETC_DIR}" 2>/dev/null
@@ -36,12 +37,26 @@ setup_p2p_staging() {
 }
 setup_p2p_staging
 
+# Re-apply the CloudShare bridge to 应用更新管理器 so in-app auto-update works
+# even after the manager itself was upgraded.
+patch_updater() {
+    local py candidate
+    for candidate in /var/apps/python312/target/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+        if [ -x "${candidate}" ]; then py="${candidate}"; break; fi
+    done
+    [ -n "${py:-}" ] || return 0
+    [ -f "${APP_DIR}/server/patch_updater.py" ] || return 0
+    "${py}" "${APP_DIR}/server/patch_updater.py" 2>&1 | while IFS= read -r line; do log "updater: ${line}"; done
+}
 log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${LOG_FILE}" 2>/dev/null
     if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
         printf '%s cloudshare: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${TRIM_TEMP_LOGFILE}"
     fi
 }
+
+# Apply the update-manager bridge now that logging and APP_DIR exist.
+patch_updater
 
 resolve_python() {
     local candidate

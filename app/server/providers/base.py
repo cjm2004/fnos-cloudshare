@@ -50,6 +50,15 @@ class Provider:
                 progress: Progress | None = None) -> Prepared:
         raise NotImplementedError
 
+    def localize(self, remote: RemoteFile, dest) -> bool:
+        """Move an already-downloaded file into place, avoiding a second copy.
+
+        Providers that download through an external program (for example the
+        official Baidu Netdisk app) can return True after moving the file.
+        The default implementation streams through ``open``.
+        """
+        return False
+
     def open(self, remote: RemoteFile, offset: int = 0):
         raise NotImplementedError
 

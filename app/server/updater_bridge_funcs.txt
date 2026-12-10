@@ -1,0 +1,136 @@
+def cloudshare_install_token_ok(headers):
+    try:
+        with open(INSTALL_TOKEN_FILE, "r", encoding="ascii") as handle:
+            expected = handle.read().strip()
+    except OSError:
+        return False
+    supplied = str(headers.get("X-Cloudshare-Token") or "").strip()
+    return bool(expected and supplied and secrets.compare_digest(expected, supplied))
+
+
+def install_cloudshare_update(body):
+    """Download the latest CloudShare FPK and upgrade it in App Center.
+
+    Restricted to app_key=cloudshare and a package whose SHA-256 matches the
+    version record.  Uses ``appcenter-cli install-fpk`` (in-place upgrade);
+    only falls back to uninstall+install when fnOS keeps the old package tree.
+    """
+    requested_key = str(body.get("app_key") or "cloudshare").strip()
+    if requested_key != "cloudshare":
+        raise ValueError("只允许更新 cloudshare")
+    with DB_LOCK, db() as conn:
+        software = conn.execute("SELECT * FROM software WHERE app_key='cloudshare' AND enabled=1").fetchone()
+        if not software:
+            raise ValueError("更新器中没有 cloudshare 软件记录")
+        version = None
+        version_id = int(body.get("version_id") or 0)
+        if version_id:
+            version = conn.execute("SELECT * FROM versions WHERE id=? AND software_id=?",
+                                   (version_id, software["id"])).fetchone()
+        if not version:
+            version = conn.execute(
+                "SELECT * FROM versions WHERE software_id=? AND channel=? AND is_latest=1 "
+                "ORDER BY id DESC LIMIT 1",
+                (software["id"], software["channel"] or "stable")).fetchone()
+        if not version:
+            raise ValueError("cloudshare 没有可用版本")
+    expected_sha = str(version["sha256"] or "").lower().strip()
+    if len(expected_sha) != 64:
+        raise ValueError("cloudshare 版本缺少有效的 SHA-256，拒绝安装")
+    expected_size = int(version["file_size"] or 0)
+    version_name = str(version["version"] or "")
+    candidates = []
+    for url in (version["direct_url"], version["cloud_url"]):
+        if url and str(url).startswith(("http://", "https://")):
+            candidates.append(str(url))
+    if version["file_name"]:
+        candidates.append("https://fpk.cjm666.cc.cd/" + urllib.parse.quote(str(version["file_name"])))
+    repo = str(software["github_repo"] or "").strip()
+    if repo:
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/" + repo + "/releases/latest",
+                headers={"Accept": "application/vnd.github+json",
+                         "User-Agent": "fnOS-Update-Manager"})
+            with urllib.request.urlopen(req, timeout=15) as response:
+                release = json.loads(response.read().decode("utf-8"))
+            for asset in release.get("assets") or []:
+                if str(asset.get("name", "")).lower().endswith(".fpk"):
+                    candidates.append(str(asset.get("browser_download_url") or ""))
+                    break
+        except Exception:
+            pass
+    candidates = [url for url in candidates if url]
+    if not candidates:
+        raise ValueError("cloudshare 版本没有可用的下载地址")
+    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+    safe_version = re.sub(r"[^A-Za-z0-9_.-]", "_", version_name) or "update"
+    target = os.path.join(DOWNLOAD_DIR, "cloudshare-" + safe_version + ".fpk")
+    last_error = ""
+    downloaded = False
+    for url in candidates:
+        try:
+            digest = hashlib.sha256()
+            size = 0
+            req = urllib.request.Request(url, headers={"User-Agent": "fnOS-Update-Manager"})
+            with urllib.request.urlopen(req, timeout=180) as response, open(target + ".part", "wb") as output:
+                while True:
+                    chunk = response.read(256 * 1024)
+                    if not chunk:
+                        break
+                    output.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+            if digest.hexdigest().lower() != expected_sha:
+                raise ValueError("SHA-256 校验失败")
+            if expected_size and size != expected_size:
+                raise ValueError("文件大小不一致")
+            os.replace(target + ".part", target)
+            downloaded = True
+            break
+        except Exception as exc:
+            last_error = str(exc)
+            try:
+                os.remove(target + ".part")
+            except OSError:
+                pass
+    if not downloaded:
+        raise ValueError("下载 cloudshare 更新失败：" + (last_error or "所有线路不可用"))
+    commands = []
+
+    def run(*command):
+        result = subprocess.run(list(command), capture_output=True, text=True, timeout=300)
+        output = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
+        commands.append({"cmd": command[1], "returncode": result.returncode,
+                         "output": output[-4000:]})
+        return result.returncode, output
+
+    def installed_version():
+        try:
+            with open("/var/apps/cloudshare/manifest", "r", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.strip().startswith("version"):
+                        return line.split("=", 1)[1].strip()
+        except OSError:
+            pass
+        return ""
+
+    run("appcenter-cli", "stop", "cloudshare")
+    code, output = run("appcenter-cli", "install-fpk", target)
+    if code != 0:
+        raise ValueError("安装失败：" + (output[-1000:] or "appcenter-cli 返回错误"))
+    run("appcenter-cli", "start", "cloudshare")
+    if installed_version() != version_name:
+        run("appcenter-cli", "stop", "cloudshare")
+        code, output = run("appcenter-cli", "uninstall", "cloudshare")
+        if code != 0:
+            raise ValueError("自动卸载旧版本失败：" + (output[-1000:] or "appcenter-cli 返回错误"))
+        code, output = run("appcenter-cli", "install-fpk", target)
+        if code != 0:
+            raise ValueError("重新安装失败：" + (output[-1000:] or "appcenter-cli 返回错误"))
+        run("appcenter-cli", "start", "cloudshare")
+        if installed_version() != version_name:
+            raise ValueError("安装后版本仍不是 " + version_name)
+    log("cloudshare_install", "已安装 cloudshare " + version_name)
+    return {"ok": True, "version": version_name, "sha256": expected_sha,
+            "commands": commands, "restart": True}

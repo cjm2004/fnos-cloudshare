@@ -30,5 +30,17 @@ if [ "$(id -u)" = "0" ] && [ -d "/vol1/1000/下载/暂存" ]; then
     chmod 2775 "/vol1/1000/下载/暂存/CloudShare" 2>/dev/null || true
 fi
 
+# Re-apply the update-manager bridge (its own upgrade replaces main.py).
+if [ "$(id -u)" = "0" ]; then
+    PY_BIN=""
+    for candidate in /var/apps/python312/target/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+        if [ -x "${candidate}" ]; then PY_BIN="${candidate}"; break; fi
+    done
+    PATCHER="${TRIM_APPDEST:-/var/apps/cloudshare/target}/server/patch_updater.py"
+    if [ -n "${PY_BIN}" ] && [ -f "${PATCHER}" ]; then
+        "${PY_BIN}" "${PATCHER}" >> "${VAR_DIR}/logs/upgrade.log" 2>&1 || true
+    fi
+fi
+
 printf '%s 升级完成，数据库结构会在下次启动时自动迁移\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "${VAR_DIR}/logs/upgrade.log" 2>/dev/null
 exit 0
