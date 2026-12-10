@@ -411,6 +411,7 @@ function renderSetup() {
       setMe(me);
       location.hash = '#/dashboard';
       renderShell();
+      maybeLegal();
     } catch (ex) {
       err.textContent = ex.message; err.classList.add('show');
     } finally { btn.dataset.loading = 'false'; }
@@ -682,6 +683,7 @@ function router() {
   else if (route === 'admin-storage' && isAdmin()) renderAdminStorage();
   else { location.hash = '#/dashboard'; }
   setRoute(route);
+  maybeLegal();
   showAnnouncements(false);
 }
 function isAdmin() { return state.me && state.me.role === 'admin'; }
@@ -1848,6 +1850,7 @@ async function renderAdminSettings() {
         <div id="update-status" class="update-status"><span class="tiny muted">正在检查更新…</span></div>
         <div class="notice info">${icon('info')}<div>站点名称与公告会立即显示给所有用户；注册模式对已有账号无影响。</div></div>
       </div></div>
+      ${legalEditorCard(s)}
     </div>`;
   refreshUpdateStatus();
 }
@@ -2174,6 +2177,39 @@ document.addEventListener('click', async (e) => {
       if (box) box.textContent = '发送失败：' + err.message;
       toast(err.message, 'error');
     } finally { smtpTest.dataset.loading = 'false'; }
+    return;
+  }
+  const legalSave = e.target.closest('[data-act="legal-save"]');
+  if (legalSave) {
+    e.preventDefault();
+    const payload = {
+      enabled: $('#s-legal-enabled').checked,
+      terms_title: $('#s-legal-terms-title').value.trim(),
+      terms_body: $('#s-legal-terms-body').value,
+      privacy_title: $('#s-legal-privacy-title').value.trim(),
+      privacy_body: $('#s-legal-privacy-body').value,
+    };
+    if (!payload.terms_body.trim() || !payload.privacy_body.trim()) { toast('协议与隐私政策正文不能为空', 'error'); return; }
+    try {
+      const res = await api('/api/admin/legal', { method: 'PUT', body: payload });
+      toast(`已保存，当前版本 v${res.version}`, 'success');
+      renderAdminSettings();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const legalPreview = e.target.closest('[data-act="legal-preview"]');
+  if (legalPreview) {
+    e.preventDefault();
+    const docs = {
+      version: (state.site && state.site.legal_version) || 1,
+      terms: { title: $('#s-legal-terms-title').value.trim() || '用户协议', body: $('#s-legal-terms-body').value },
+      privacy: { title: $('#s-legal-privacy-title').value.trim() || '隐私政策', body: $('#s-legal-privacy-body').value },
+    };
+    openModal({
+      title: '协议预览', sub: '仅预览，不会记录同意',
+      body: `<div class="legal-body" style="max-height:60vh;border:1px solid var(--line);border-radius:12px;padding:12px">${esc(docs.terms.body).replace(/\n/g, '<br>')}</div>`,
+      foot: `<button class="btn btn-ghost" data-modal-close>关闭</button>`,
+    });
     return;
   }
   const qrUpload = e.target.closest('[data-qr-upload]');
@@ -2861,4 +2897,90 @@ async function renderAdminGrants() {
         <td class="th-right"><button class="btn btn-ghost btn-sm" data-grant-del="${g.id}" title="删除">${icon('trash')}</button></td>
       </tr>`).join('') || `<tr><td colspan="8">${emptyState('ticket', '还没有发放过券')}</td></tr>`}</tbody>
     </table></div></div>`;
+}
+
+/* ================================================================== */
+/* legal documents (用户协议 / 隐私政策)                                 */
+/* ================================================================== */
+let legalGateOpen = false;
+
+function legalGate(docs) {
+  if (legalGateOpen) return;
+  legalGateOpen = true;
+  const box = document.createElement('div');
+  box.id = 'legal-gate';
+  box.className = 'legal-gate';
+  box.innerHTML = `
+    <div class="legal-panel">
+      <div class="legal-head">
+        <div><div class="legal-title">请阅读并同意以下条款</div>
+        <div class="tiny muted">继续使用 ${esc((state.site && state.site.site_name) || '云盘共享')} 前，需要先确认这两份文件（版本 v${docs.version}）。</div></div>
+      </div>
+      <div class="legal-tabs">
+        <button class="active" data-legal-tab="terms">${esc(docs.terms.title)}</button>
+        <button data-legal-tab="privacy">${esc(docs.privacy.title)}</button>
+      </div>
+      <div class="legal-body" id="legal-body">${esc(docs.terms.body).replace(/\n/g, '<br>')}</div>
+      <div class="legal-foot">
+        <label class="check legal-check"><input type="checkbox" id="legal-agree"> 我已阅读并同意《${esc(docs.terms.title)}》与《${esc(docs.privacy.title)}》</label>
+        <button class="btn btn-primary" id="legal-accept" disabled>同意并继续</button>
+      </div>
+    </div>`;
+  document.body.appendChild(box);
+  box.querySelectorAll('[data-legal-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      box.querySelectorAll('[data-legal-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+      const doc = btn.dataset.legalTab === 'privacy' ? docs.privacy : docs.terms;
+      box.querySelector('#legal-body').innerHTML = esc(doc.body).replace(/\n/g, '<br>');
+      box.querySelector('#legal-body').scrollTop = 0;
+    });
+  });
+  const agree = box.querySelector('#legal-agree');
+  const acceptBtn = box.querySelector('#legal-accept');
+  agree.addEventListener('change', () => { acceptBtn.disabled = !agree.checked; });
+  acceptBtn.addEventListener('click', async () => {
+    acceptBtn.dataset.loading = 'true';
+    try {
+      await api('/api/legal/accept', { method: 'POST', body: { version: docs.version } });
+      if (state.me && state.me.legal) state.me.legal.accepted = true;
+      box.remove();
+      legalGateOpen = false;
+      showAnnouncements(true);
+    } catch (e) {
+      toast(e.message, 'error');
+      acceptBtn.dataset.loading = 'false';
+    }
+  });
+}
+
+async function maybeLegal() {
+  if (!state.me || legalGateOpen) return;
+  if (state.me.legal && (!state.me.legal.enabled || state.me.legal.accepted)) return;
+  try {
+    const docs = await api('/api/legal');
+    if (!docs.enabled || docs.accepted) return;
+    legalGate(docs);
+  } catch (e) { /* ignore */ }
+}
+
+/* ---------------- admin: legal editor card ---------------- */
+function legalEditorCard(s) {
+  return `<div class="card"><div class="card-head"><div class="section-title">${icon('shield')}用户协议与隐私政策</div></div>
+    <div class="card-body stack" style="gap:14px">
+      <div class="switch-row"><div><div class="sr-title">启用协议确认弹窗</div>
+        <div class="sr-desc">用户登录后必须先勾选同意才能继续使用；修改内容会自动提升版本号并重新要求确认。</div></div>
+        <label class="switch"><input type="checkbox" id="s-legal-enabled" ${s.legal_enabled ? 'checked' : ''}></label></div>
+      <div class="kv"><span class="k">当前版本</span><span class="v mono">v${s.legal_version || 1}</span></div>
+      <div class="field"><label>协议标题</label><input class="input" id="s-legal-terms-title" value="${esc(s.legal_terms_title || '用户协议')}"></div>
+      <div class="field"><label>协议正文</label>
+        <textarea class="textarea" id="s-legal-terms-body" style="min-height:180px;font-family:var(--font)">${esc(s.legal_terms_body || '')}</textarea></div>
+      <div class="field"><label>隐私政策标题</label><input class="input" id="s-legal-privacy-title" value="${esc(s.legal_privacy_title || '隐私政策')}"></div>
+      <div class="field"><label>隐私政策正文</label>
+        <textarea class="textarea" id="s-legal-privacy-body" style="min-height:180px;font-family:var(--font)">${esc(s.legal_privacy_body || '')}</textarea></div>
+      <div class="row" style="gap:8px">
+        <button class="btn" data-act="legal-preview">${icon('eye')}预览</button>
+        <button class="btn btn-primary" data-act="legal-save">${icon('check')}保存协议</button>
+        <span class="tiny muted">保存后版本号会自动 +1，所有用户需要重新确认。</span>
+      </div>
+    </div></div>`;
 }

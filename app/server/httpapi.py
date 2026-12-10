@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 import db
 import grants
+import legal
 import mailer
 import payments
 import plans
@@ -38,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.7.1"
+API_VERSION = "1.8.0"
 
 
 class ApiError(Exception):
@@ -352,6 +353,8 @@ class App:
                 "providers": PROVIDER_META,
                 "register_open": settings.get("register_mode") == "open",
                 "email_login_enabled": bool(settings.get("email_login_enabled")),
+                "legal_enabled": bool(settings.get("legal_enabled", True)),
+                "legal_version": int(settings.get("legal_version") or 1),
             },
         }
 
@@ -1544,6 +1547,35 @@ class App:
     # ------------------------------------------------------------------
     # internal helpers
     # ------------------------------------------------------------------
+    @route("GET", r"/api/legal")
+    def legal_docs(self, ctx):
+        return {"ok": True, "data": legal.status(self.user)}
+
+    @route("POST", r"/api/legal/accept")
+    def legal_accept(self, ctx):
+        docs = legal.documents()
+        if not docs["enabled"]:
+            return {"ok": True, "data": {"accepted": True}}
+        try:
+            version = int(ctx["body"].get("version") or docs["version"])
+        except (TypeError, ValueError):
+            version = docs["version"]
+        if version != docs["version"]:
+            raise ApiError("协议已更新，请刷新后重新阅读", 409, "version_changed")
+        legal.accept(self.user["id"], version, ctx["ip"])
+        return {"ok": True, "data": {"accepted": True, "version": version}}
+
+    @route("GET", r"/api/admin/legal", admin=True)
+    def admin_legal(self, ctx):
+        return {"ok": True, "data": legal.documents()}
+
+    @route("PUT", r"/api/admin/legal", admin=True)
+    def admin_legal_save(self, ctx):
+        docs = legal.save(db.all_settings(), ctx["body"])
+        db.audit("legal.update", f"v{docs['version']}", actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True, "data": docs}
+
     # ------------------------------------------------------------------
     # vouchers (grants) & announcements
     # ------------------------------------------------------------------
@@ -2011,6 +2043,7 @@ class App:
     def _me_payload(self, user: dict) -> dict[str, Any]:
         settings = db.all_settings()
         usage = services.usage_summary(user)
+        docs = legal.status(user, settings)
         return {
             "user": services.public_user(user),
             "usage": usage,
@@ -2030,6 +2063,8 @@ class App:
                 "window_minutes": int(settings.get("limit_window_minutes") or 60),
             },
             "plan": plans.plan_status(user),
+            "legal": {"enabled": bool(docs["enabled"]), "version": docs["version"],
+                      "accepted": bool(docs["accepted"])},
             "voucher_count": len(usage.get("vouchers") or []),
             "voucher_total_bytes": int(usage.get("voucher_quota_bytes") or 0),
             "voucher_used_bytes": int(usage.get("voucher_used_bytes") or 0),

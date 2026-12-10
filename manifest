@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.7.1
+version               = 1.8.0
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.7.1：手动支付升级为「上传收款码 + 订单号」——管理员可上传微信/支付宝收款码图片，用户下单后扫码付款并凭订单号或截图由管理员在订单里确认开通。
+changelog             = 1.8.0：内置《用户协议》与《隐私政策》弹窗——登录后需勾选同意才能使用，管理员可编辑内容与开关，内容变更自动提升版本并重新要求确认。
