@@ -62,6 +62,7 @@ const ICON_PATHS = {
   key: '<circle cx="8" cy="15.5" r="3.5"/><path d="m10.5 13 8-8"/><path d="m15 8.5 2 2M17.5 6l2 2"/>',
   qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM20.5 14v2.5M14 20.5h2.5M20.5 20.5h.01"/>',
   cookie: '<path d="M20.5 12.3A8.5 8.5 0 1 1 11.7 3.5a3.5 3.5 0 0 0 4.4 4.4 3.5 3.5 0 0 0 4.4 4.4z"/><path d="M8.5 9h.01M8.5 15h.01M12.5 13h.01"/>',
+  creditCard: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19"/><path d="M6 15h4"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7.5 8.5 6 8.5-6"/>',
   wallet: '<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2"/>',
   server: '<rect x="3.5" y="3.5" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="14" width="17" height="6.5" rx="1.5"/><path d="M7 7h.01M7 17.3h.01M11 7h4M11 17.3h4"/>',
@@ -573,6 +574,10 @@ function navItems() {
       { route: 'invites', label: '邀请码', icon: 'ticket' },
       { route: 'admin-plans', label: '套餐管理', icon: 'wallet' },
       { route: 'admin-orders', label: '订单', icon: 'list' },
+      { route: 'admin-payments', label: '支付设置', icon: 'creditCard' },
+      { route: 'admin-email', label: '邮箱登录', icon: 'mail' },
+      { route: 'admin-limits', label: '限流', icon: 'shield' },
+      { route: 'admin-storage', label: '存储与默认', icon: 'database' },
       { route: 'admin-tasks', label: '任务', icon: 'list' },
       { route: 'settings', label: '设置', icon: 'settings' },
       { route: 'logs', label: '日志', icon: 'log' },
@@ -662,6 +667,10 @@ function router() {
   else if (route === 'plans') renderPlans();
   else if (route === 'admin-plans' && isAdmin()) renderAdminPlans();
   else if (route === 'admin-orders' && isAdmin()) renderAdminOrders();
+  else if (route === 'admin-payments' && isAdmin()) renderAdminPayments();
+  else if (route === 'admin-email' && isAdmin()) renderAdminEmail();
+  else if (route === 'admin-limits' && isAdmin()) renderAdminLimits();
+  else if (route === 'admin-storage' && isAdmin()) renderAdminStorage();
   else { location.hash = '#/dashboard'; }
   setRoute(route);
 }
@@ -1304,7 +1313,12 @@ async function renderAdminOverview() {
       <a class="card admin-link" href="#/invites"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>邀请码</b><small>生成 / 管理</small></span></a>
       <a class="card admin-link" href="#/accounts"><span class="admin-link-icon" style="color:var(--accent)">${icon('server')}</span><span><b>网盘账号</b><small>扫码 / Cookie</small></span></a>
       <a class="card admin-link" href="#/admin-tasks"><span class="admin-link-icon" style="color:var(--blue)">${icon('list')}</span><span><b>任务管理</b><small>重试 / 清理</small></span></a>
-      <a class="card admin-link" href="#/settings"><span class="admin-link-icon" style="color:var(--text-2)">${icon('settings')}</span><span><b>设置</b><small>默认额度 / 存储</small></span></a>
+      <a class="card admin-link" href="#/admin-plans"><span class="admin-link-icon" style="color:var(--accent)">${icon('wallet')}</span><span><b>套餐管理</b><small>容量 / 限时 / 价格</small></span></a>
+      <a class="card admin-link" href="#/admin-payments"><span class="admin-link-icon" style="color:var(--green)">${icon('creditCard')}</span><span><b>支付设置</b><small>套餐开关 / 支付宝 / 微信</small></span></a>
+      <a class="card admin-link" href="#/admin-email"><span class="admin-link-icon" style="color:var(--blue)">${icon('mail')}</span><span><b>邮箱登录</b><small>SMTP / 后缀白名单</small></span></a>
+      <a class="card admin-link" href="#/admin-limits"><span class="admin-link-icon" style="color:var(--rose)">${icon('shield')}</span><span><b>限流</b><small>同 IP 下载 / 提交</small></span></a>
+      <a class="card admin-link" href="#/admin-storage"><span class="admin-link-icon" style="color:var(--indigo)">${icon('database')}</span><span><b>存储与默认</b><small>缓存 / 默认额度</small></span></a>
+      <a class="card admin-link" href="#/settings"><span class="admin-link-icon" style="color:var(--text-2)">${icon('settings')}</span><span><b>站点设置</b><small>名称 / 公告 / 注册</small></span></a>
       <a class="card admin-link" href="#/logs"><span class="admin-link-icon" style="color:var(--muted)">${icon('log')}</span><span><b>日志</b><small>操作记录</small></span></a>
     </div>
     <div class="grid g4 rise rise-2">
@@ -1759,98 +1773,212 @@ async function renderAdminTasks() {
 /* ------------------------------------------------------------------ */
 /* admin settings                                                      */
 /* ------------------------------------------------------------------ */
+function collectSettings(root = document) {
+  const out = {};
+  root.querySelectorAll('[data-set]').forEach((el) => {
+    const kind = el.dataset.kind || 'text';
+    let value;
+    if (kind === 'check') value = el.checked;
+    else if (kind === 'num') value = Number(el.value || 0);
+    else if (kind === 'gb') value = Math.round(Number(el.value || 0) * (1024 ** 3));
+    else if (kind === 'trim') value = el.value.trim();
+    else value = el.value;
+    out[el.dataset.set] = value;
+  });
+  return out;
+}
+
+async function saveSettingsPage(reload) {
+  const body = collectSettings();
+  try {
+    const res = await api('/api/admin/settings', { method: 'PUT', body });
+    toast(res.note || '设置已保存', 'success');
+    if (state.site && body.site_name) {
+      state.site.site_name = body.site_name;
+      document.querySelectorAll('.brand-name, .mobile-brand > span').forEach((el) => { el.textContent = body.site_name; });
+    }
+    if (reload) reload();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+/* ---------------- 站点（前端相关） ---------------- */
 async function renderAdminSettings() {
   if (!isAdmin()) { location.hash = '#/dashboard'; return; }
   const seq = ++state.renderSeq;
-  $('#view').innerHTML = loadingView('设置');
+  $('#view').innerHTML = loadingView('站点设置');
   let s;
   try { s = await api('/api/admin/settings'); } catch (e) {
     $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
   }
   if (seq !== state.renderSeq) return;
   $('#view').innerHTML = `
-    ${adminHead('SETTINGS', '设置', '这些设置影响全站用户，保存后立即生效（并发数需重启应用）。', `<button class="btn btn-primary" data-act="settings-save">${icon('check')}保存设置</button>`)}
+    ${adminHead('SITE', '站点设置', '只包含网站与前端展示相关的设置；存储、套餐、邮箱、限流都在管理概览里单独进入。',
+      `<button class="btn btn-primary" data-act="settings-save">${icon('check')}保存设置</button>`)}
     <div class="grid g2">
       <div class="card"><div class="card-head"><div class="section-title">${icon('globe')}站点</div></div><div class="card-body stack" style="gap:14px">
-        <div class="field"><label>站点名称</label><input class="input" id="s-site-name" value="${esc(s.site_name)}"></div>
-        <div class="field"><label>公告 <span class="label-hint">（显示在用户概览页）</span></label><textarea class="textarea" id="s-announcement" style="font-family:var(--font);min-height:74px">${esc(s.announcement || '')}</textarea></div>
-        <div class="field"><label>注册模式</label><select class="select" id="s-register-mode">
+        <div class="field"><label>站点名称</label><input class="input" data-set="site_name" data-kind="trim" value="${esc(s.site_name)}"></div>
+        <div class="field"><label>公告 <span class="label-hint">（显示在用户概览页）</span></label><textarea class="textarea" data-set="announcement" data-kind="trim" style="font-family:var(--font);min-height:74px">${esc(s.announcement || '')}</textarea></div>
+        <div class="field"><label>注册模式</label><select class="select" data-set="register_mode">
           <option value="invite" ${s.register_mode === 'invite' ? 'selected' : ''}>仅邀请码注册</option>
           <option value="open" ${s.register_mode === 'open' ? 'selected' : ''}>开放注册</option>
           <option value="closed" ${s.register_mode === 'closed' ? 'selected' : ''}>关闭注册</option>
         </select><div class="hint">已有用户的登录不受影响。</div></div>
-        <div class="switch-row"><div><div class="sr-title">允许用户删除任务</div><div class="sr-desc">关闭后用户只能取消，不能清理自己的缓存。</div></div><label class="switch"><input type="checkbox" id="s-allow-delete" ${s.allow_user_delete ? 'checked' : ''}></label></div>
+        <div class="switch-row"><div><div class="sr-title">允许用户删除任务</div><div class="sr-desc">关闭后用户只能取消，不能清理自己的缓存。</div></div><label class="switch"><input type="checkbox" data-set="allow_user_delete" data-kind="check" ${s.allow_user_delete ? 'checked' : ''}></label></div>
       </div></div>
-      <div class="card"><div class="card-head"><div class="section-title">${icon('database')}存储</div></div><div class="card-body stack" style="gap:14px">
-        <div class="field"><label>缓存目录</label><input class="input" id="s-storage-root" value="${esc(s.storage_root || '')}" placeholder="留空使用应用数据目录">
-          <div class="hint">当前生效：<span class="mono">${esc(s.storage_effective)}</span><br>磁盘剩余：${fmtBytes(s.storage_free)}。必须是应用用户可写的绝对路径。</div></div>
-        <div class="field"><label>最大缓存占用（GB，0 不限）</label><input class="input" type="number" min="0" step="1" id="s-max-storage" value="${s.max_storage_bytes ? fmtGB(s.max_storage_bytes) : 0}"><div class="hint">仅作提示，达到阈值后管理员可手动清理；不会自动删除未过期文件。</div></div>
-        <div class="field"><label>单任务最大体积（GB，0 不限）</label><input class="input" type="number" min="0" step="1" id="s-max-task" value="${s.max_task_bytes ? fmtGB(s.max_task_bytes) : 0}"></div>
-        <div class="notice info">${icon('info')}<div>缓存默认保留 7 天（按用户设置覆盖）。到期后后台自动清理，配额不会退回。</div></div>
-      </div></div>
-      <div class="card"><div class="card-head"><div class="section-title">${icon('users')}默认限额</div></div><div class="card-body stack" style="gap:14px">
-        <div class="field-row"><div class="field"><label>默认配额（GB）</label><input class="input" type="number" min="0" step="0.1" id="s-default-quota" value="${s.default_quota_bytes ? fmtGB(s.default_quota_bytes) : 0}"></div>
-          <div class="field"><label>周期</label><select class="select" id="s-default-period">${['month', 'day', 'total'].map((p) => `<option value="${p}" ${s.default_quota_period === p ? 'selected' : ''}>${periodText(p)}</option>`).join('')}</select></div></div>
-        <div class="field-row"><div class="field"><label>默认限速（KB/s）</label><input class="input" type="number" min="0" id="s-default-speed" value="${s.default_speed_kbps || 0}"></div>
-          <div class="field"><label>默认并发</label><input class="input" type="number" min="0" id="s-default-tasks" value="${s.default_max_tasks || 2}"></div></div>
-        <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" id="s-default-retention" value="${s.default_retention_days || 7}"></div>
-        <div class="field"><label>全站限速（KB/s，0 不限）</label><input class="input" type="number" min="0" id="s-global-speed" value="${s.global_speed_kbps || 0}"><div class="hint">与用户限速取较小值。</div></div>
-      </div></div>
-      <div class="card"><div class="card-head"><div class="section-title">${icon('mail')}邮箱验证登录</div></div><div class="card-body stack" style="gap:14px">
-        <div class="switch-row"><div><div class="sr-title">开启邮箱验证码登录</div><div class="sr-desc">登录页会出现「邮箱验证」入口；未注册的邮箱按注册模式自动建号。</div></div><label class="switch"><input type="checkbox" id="s-email-login" ${s.email_login_enabled ? 'checked' : ''}></label></div>
-        <div class="field-row"><div class="field"><label>SMTP 服务器</label><input class="input" id="s-smtp-host" value="${esc(s.smtp_host || '')}" placeholder="smtp.qq.com"></div>
-          <div class="field"><label>端口</label><input class="input" id="s-smtp-port" type="number" value="${s.smtp_port || 465}" placeholder="465"></div></div>
-        <div class="field-row"><div class="field"><label>加密方式</label><select class="select" id="s-smtp-security">
-          ${[['ssl','SSL/TLS（465）'],['starttls','STARTTLS（587）'],['none','不加密（25）']].map(([v,l]) => `<option value="${v}" ${s.smtp_security === v ? 'selected' : ''}>${l}</option>`).join('')}
-        </select></div>
-          <div class="field"><label>发件人地址</label><input class="input" id="s-smtp-from" value="${esc(s.smtp_from || '')}" placeholder="notice@example.com"></div></div>
-        <div class="field-row"><div class="field"><label>SMTP 用户名</label><input class="input" id="s-smtp-user" value="${esc(s.smtp_user || '')}" placeholder="notice@example.com" autocomplete="off"></div>
-          <div class="field"><label>SMTP 密码 / 授权码</label><input class="input" id="s-smtp-pass" type="password" placeholder="${s.smtp_password_set ? '已配置，留空保持不变' : '邮箱授权码'}"></div></div>
-        <div class="field"><label>发件人显示名</label><input class="input" id="s-smtp-name" value="${esc(s.smtp_from_name || '云盘共享')}"></div>
-        <div class="field"><label>发件测试</label>
-          <div class="row" style="gap:8px"><input class="input" id="s-smtp-test-to" placeholder="收件邮箱" style="flex:1">
-          <button class="btn" data-act="smtp-test">${icon('mail')}发送测试</button></div>
-          <div class="hint" id="smtp-test-result"></div></div>
-        <div class="switch-row"><div><div class="sr-title">使用默认邮箱后缀白名单</div><div class="sr-desc">内置 QQ、163、126、Gmail、Outlook、iCloud 等常用后缀。</div></div><label class="switch"><input type="checkbox" id="s-email-default-wl" ${s.email_use_default_whitelist !== false ? 'checked' : ''}></label></div>
-        <div class="field"><label>额外允许的邮箱后缀</label><textarea class="textarea" id="s-email-wl" style="min-height:60px" placeholder="example.com&#10;@company.cn">${esc(s.email_domain_whitelist || '')}</textarea>
-          <div class="hint">每行一个，可写 <code class="inline-code">example.com</code> 或 <code class="inline-code">@example.com</code>；关闭上面的默认白名单且这里为空时，允许任意邮箱后缀。</div></div>
-        <div class="field-row"><div class="field"><label>验证码有效期（秒）</label><input class="input" id="s-email-ttl" type="number" min="60" value="${s.email_code_ttl || 300}"></div>
-          <div class="field"><label>同邮箱发送间隔（秒）</label><input class="input" id="s-email-interval" type="number" min="30" value="${s.email_send_interval || 60}"></div></div>
-        <div class="field"><label>同邮箱每小时最多发送</label><input class="input" id="s-email-hour" type="number" min="0" value="${s.email_hour_limit || 5}"><div class="hint">0 = 不限。</div></div>
-      </div></div>
-      <div class="card"><div class="card-head"><div class="section-title">${icon('shield')}同公网 IP 限流</div></div><div class="card-body stack" style="gap:14px">
-        <div class="field-row"><div class="field"><label>每 IP 下载次数上限</label><input class="input" id="s-limit-dl" type="number" min="0" value="${s.limit_ip_downloads || 0}"></div>
-          <div class="field"><label>每 IP 提交任务上限</label><input class="input" id="s-limit-sub" type="number" min="0" value="${s.limit_ip_submits || 0}"></div></div>
-        <div class="field-row"><div class="field"><label>每 IP 获取验证码上限</label><input class="input" id="s-limit-mail" type="number" min="0" value="${s.limit_ip_emails || 0}"></div>
-          <div class="field"><label>统计窗口（分钟）</label><input class="input" id="s-limit-window" type="number" min="1" value="${s.limit_window_minutes || 60}"></div></div>
-        <div class="hint">0 = 不限。反向代理后请确保透传 X-Forwarded-For，否则会按代理 IP 统计。</div>
-      </div></div>
-      <div class="card"><div class="card-head"><div class="section-title">${icon('wallet')}套餐与支付</div></div><div class="card-body stack" style="gap:14px">
-        <div class="switch-row"><div><div class="sr-title">套餐功能总开关</div><div class="sr-desc">关闭后用户看不到套餐页，也不能下单；已购买的套餐继续有效。</div></div><label class="switch"><input type="checkbox" id="s-plans-enabled" ${s.plans_enabled ? 'checked' : ''}></label></div>
-        <div class="switch-row"><div><div class="sr-title">手动支付</div><div class="sr-desc">用户下单后由管理员在「订单」里确认到账并开通。</div></div><label class="switch"><input type="checkbox" id="s-pay-manual" ${s.pay_manual_enabled !== false ? 'checked' : ''}></label></div>
-        <div class="field"><label>手动支付说明</label><textarea class="textarea" id="s-manual-note" style="min-height:60px">${esc(s.pay_manual_note || '')}</textarea></div>
-        <div class="switch-row"><div><div class="sr-title">支付宝</div><div class="sr-desc">需要开放平台应用 AppID、应用私钥与支付宝公钥。</div></div><label class="switch"><input type="checkbox" id="s-pay-alipay" ${s.pay_alipay_enabled ? 'checked' : ''}></label></div>
-        <div class="field-row"><div class="field"><label>支付宝 AppID</label><input class="input" id="s-alipay-appid" value="${esc(s.pay_alipay_app_id || '')}" placeholder="2021000000000000"></div>
-          <div class="field"><label>支付场景</label><select class="select" id="s-alipay-mode"><option value="page" ${s.pay_alipay_mode === 'page' ? 'selected' : ''}>电脑网站</option><option value="wap" ${s.pay_alipay_mode === 'wap' ? 'selected' : ''}>手机网站</option></select></div></div>
-        <div class="field"><label>应用私钥（PEM 或 base64）</label><textarea class="textarea mono small" id="s-alipay-priv" style="min-height:70px" placeholder="${s.pay_alipay_private_key_set ? '已配置，留空保持不变' : 'MIIEvQIBADANBgkq...'}"></textarea></div>
-        <div class="field"><label>支付宝公钥</label><textarea class="textarea mono small" id="s-alipay-pub" style="min-height:70px" placeholder="${s.pay_alipay_public_key_set ? '已配置，留空保持不变' : 'MIIBIjANBgkq...'}"></textarea></div>
-        <div class="switch-row"><div><div class="sr-title">微信支付</div><div class="sr-desc">使用微信支付 v2 扫码（NATIVE）接口，需要 APIv2 密钥。</div></div><label class="switch"><input type="checkbox" id="s-pay-wxpay" ${s.pay_wxpay_enabled ? 'checked' : ''}></label></div>
-        <div class="field-row"><div class="field"><label>微信 AppID</label><input class="input" id="s-wx-appid" value="${esc(s.pay_wxpay_app_id || '')}" placeholder="wx0000000000000000"></div>
-          <div class="field"><label>商户号</label><input class="input" id="s-wx-mchid" value="${esc(s.pay_wxpay_mch_id || '')}" placeholder="1600000000"></div></div>
-        <div class="field"><label>APIv2 密钥</label><input class="input" id="s-wx-key" type="password" placeholder="${s.pay_wxpay_api_key_set ? '已配置，留空保持不变' : '32 位密钥'}"></div>
-        <div class="field"><label>对外域名（回调地址前缀，可选）</label><input class="input" id="s-notify-base" value="${esc(s.pay_notify_base || '')}" placeholder="https://cloud.example.com">
-          <div class="hint">留空则使用访问时的域名。支付宝/微信的异步通知必须能被公网访问。</div></div>
-      </div></div>
-      <div class="card"><div class="card-head"><div class="section-title">${icon('settings')}运行</div></div><div class="card-body stack" style="gap:14px">
-        <div class="field"><label>同时下载任务数</label><input class="input" type="number" min="1" max="4" id="s-workers" value="${s.worker_concurrency || 2}"><div class="hint">修改后需在 fnOS 应用中心重启“云盘共享”。</div></div>
-        <div class="switch-row"><div><div class="sr-title">自动更新</div><div class="sr-desc">后台检查应用更新，自动下载、校验并原地升级，完成后自动重启，无需手动卸载。</div></div><label class="switch"><input type="checkbox" id="s-auto-update" ${s.auto_update !== false ? 'checked' : ''}></label></div>
-        <div class="kv"><span class="k">应用版本</span><span class="v mono">v${esc(s.version || '1.2.0')}</span></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('info')}关于</div></div><div class="card-body stack" style="gap:10px">
+        <div class="kv"><span class="k">应用版本</span><span class="v mono">v${esc(s.version || '1.5.0')}</span></div>
         <div class="kv"><span class="k">数据目录</span><span class="v mono small">${esc(s.storage_effective)}</span></div>
         <div id="update-status" class="update-status"><span class="tiny muted">正在检查更新…</span></div>
-        <div class="notice">${icon('alert')}<div>不要将缓存目录设置为系统目录或其他应用的私有目录。修改前请确认路径已存在且可写。</div></div>
+        <div class="notice info">${icon('info')}<div>站点名称与公告会立即显示给所有用户；注册模式对已有账号无影响。</div></div>
       </div></div>
     </div>`;
   refreshUpdateStatus();
+}
+
+/* ---------------- 存储与默认限额 ---------------- */
+async function renderAdminStorage() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('存储与默认限额');
+  let s;
+  try { s = await api('/api/admin/settings'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  $('#view').innerHTML = `
+    ${adminHead('STORAGE', '存储与默认限额', '缓存目录、全站上限与新建用户的默认额度。',
+      `<button class="btn btn-primary" data-act="settings-save">${icon('check')}保存设置</button>`)}
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><div class="section-title">${icon('database')}存储</div></div><div class="card-body stack" style="gap:14px">
+        <div class="field"><label>缓存目录</label><input class="input" data-set="storage_root" data-kind="trim" value="${esc(s.storage_root || '')}" placeholder="留空使用应用数据目录">
+          <div class="hint">当前生效：<span class="mono">${esc(s.storage_effective)}</span><br>磁盘剩余：${fmtBytes(s.storage_free)}。必须是应用用户可写的绝对路径。</div></div>
+        <div class="field"><label>最大缓存占用（GB，0 不限）</label><input class="input" type="number" min="0" step="1" data-set="max_storage_bytes" data-kind="gb" value="${s.max_storage_bytes ? fmtGB(s.max_storage_bytes) : 0}"><div class="hint">仅作提示，达到阈值后管理员可手动清理。</div></div>
+        <div class="field"><label>单任务最大体积（GB，0 不限）</label><input class="input" type="number" min="0" step="1" data-set="max_task_bytes" data-kind="gb" value="${s.max_task_bytes ? fmtGB(s.max_task_bytes) : 0}"></div>
+        <div class="notice info">${icon('info')}<div>缓存默认保留 7 天（按用户设置覆盖）。到期后后台自动清理，配额不会退回。</div></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('users')}默认限额</div></div><div class="card-body stack" style="gap:14px">
+        <div class="field-row"><div class="field"><label>默认配额（GB）</label><input class="input" type="number" min="0" step="0.1" data-set="default_quota_bytes" data-kind="gb" value="${s.default_quota_bytes ? fmtGB(s.default_quota_bytes) : 0}"></div>
+          <div class="field"><label>周期</label><select class="select" data-set="default_quota_period">${['month', 'day', 'total'].map((p) => `<option value="${p}" ${s.default_quota_period === p ? 'selected' : ''}>${periodText(p)}</option>`).join('')}</select></div></div>
+        <div class="field-row"><div class="field"><label>默认限速（KB/s）</label><input class="input" type="number" min="0" data-set="default_speed_kbps" data-kind="num" value="${s.default_speed_kbps || 0}"></div>
+          <div class="field"><label>默认并发</label><input class="input" type="number" min="0" data-set="default_max_tasks" data-kind="num" value="${s.default_max_tasks || 2}"></div></div>
+        <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" data-set="default_retention_days" data-kind="num" value="${s.default_retention_days || 7}"></div>
+        <div class="field"><label>全站限速（KB/s，0 不限）</label><input class="input" type="number" min="0" data-set="global_speed_kbps" data-kind="num" value="${s.global_speed_kbps || 0}"><div class="hint">与用户限速取较小值。</div></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('settings')}运行</div></div><div class="card-body stack" style="gap:14px">
+        <div class="field"><label>同时下载任务数</label><input class="input" type="number" min="1" max="4" data-set="worker_concurrency" data-kind="num" value="${s.worker_concurrency || 2}"><div class="hint">修改后需在 fnOS 应用中心重启“云盘共享”。</div></div>
+        <div class="switch-row"><div><div class="sr-title">自动更新</div><div class="sr-desc">后台检查更新，自动下载、校验并原地升级，完成后自动重启。</div></div><label class="switch"><input type="checkbox" data-set="auto_update" data-kind="check" ${s.auto_update !== false ? 'checked' : ''}></label></div>
+        <div class="notice">${icon('alert')}<div>不要将缓存目录设置为系统目录或其他应用的私有目录。修改前请确认路径已存在且可写。</div></div>
+      </div></div>
+    </div>`;
+}
+
+/* ---------------- 套餐与支付 ---------------- */
+async function renderAdminPayments() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('支付设置');
+  let s;
+  try { s = await api('/api/admin/settings'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  $('#view').innerHTML = `
+    ${adminHead('PAYMENTS', '支付设置', '套餐总开关与支付渠道凭据；套餐内容在「套餐管理」里维护。',
+      `<div class="row"><a class="btn" href="#/admin-plans">${icon('wallet')}套餐管理</a><button class="btn btn-primary" data-act="settings-save">${icon('check')}保存</button></div>`)}
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><div class="section-title">${icon('wallet')}套餐</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">套餐功能总开关</div><div class="sr-desc">关闭后用户看不到套餐页，也不能下单；已购买的套餐继续有效。</div></div><label class="switch"><input type="checkbox" data-set="plans_enabled" data-kind="check" ${s.plans_enabled ? 'checked' : ''}></label></div>
+        <div class="field"><label>对外域名（回调前缀，可选）</label><input class="input" data-set="pay_notify_base" data-kind="trim" value="${esc(s.pay_notify_base || '')}" placeholder="https://cloud.example.com">
+          <div class="hint">支付宝/微信的异步通知必须能被公网访问；留空则使用访问域名。</div></div>
+        <div class="notice info">${icon('info')}<div>在线支付需要真实商户资质；没有时用「手动支付」，管理员在订单里确认到账即可。</div></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('user')}手动支付</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">启用手动支付</div><div class="sr-desc">用户下单后显示说明，管理员确认到账后开通。</div></div><label class="switch"><input type="checkbox" data-set="pay_manual_enabled" data-kind="check" ${s.pay_manual_enabled !== false ? 'checked' : ''}></label></div>
+        <div class="field"><label>付款说明</label><textarea class="textarea" data-set="pay_manual_note" style="min-height:70px">${esc(s.pay_manual_note || '')}</textarea></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('wallet')}支付宝</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">启用支付宝</div><div class="sr-desc">RSA2 签名，异步通知验签。</div></div><label class="switch"><input type="checkbox" data-set="pay_alipay_enabled" data-kind="check" ${s.pay_alipay_enabled ? 'checked' : ''}></label></div>
+        <div class="field-row"><div class="field"><label>AppID</label><input class="input" data-set="pay_alipay_app_id" data-kind="trim" value="${esc(s.pay_alipay_app_id || '')}" placeholder="2021000000000000"></div>
+          <div class="field"><label>支付场景</label><select class="select" data-set="pay_alipay_mode"><option value="page" ${s.pay_alipay_mode === 'page' ? 'selected' : ''}>电脑网站</option><option value="wap" ${s.pay_alipay_mode === 'wap' ? 'selected' : ''}>手机网站</option></select></div></div>
+        <div class="field"><label>应用私钥（PEM 或 base64）</label><textarea class="textarea mono small" data-set="pay_alipay_private_key" data-kind="trim" style="min-height:70px" placeholder="${s.pay_alipay_private_key_set ? '已配置，留空保持不变' : 'MIIEvQIBADANBgkq...'}"></textarea></div>
+        <div class="field"><label>支付宝公钥</label><textarea class="textarea mono small" data-set="pay_alipay_public_key" data-kind="trim" style="min-height:70px" placeholder="${s.pay_alipay_public_key_set ? '已配置，留空保持不变' : 'MIIBIjANBgkq...'}"></textarea></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('wallet')}微信支付</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">启用微信支付</div><div class="sr-desc">v2 扫码（NATIVE），MD5 验签。</div></div><label class="switch"><input type="checkbox" data-set="pay_wxpay_enabled" data-kind="check" ${s.pay_wxpay_enabled ? 'checked' : ''}></label></div>
+        <div class="field-row"><div class="field"><label>AppID</label><input class="input" data-set="pay_wxpay_app_id" data-kind="trim" value="${esc(s.pay_wxpay_app_id || '')}" placeholder="wx0000000000000000"></div>
+          <div class="field"><label>商户号</label><input class="input" data-set="pay_wxpay_mch_id" data-kind="trim" value="${esc(s.pay_wxpay_mch_id || '')}" placeholder="1600000000"></div></div>
+        <div class="field"><label>APIv2 密钥</label><input class="input" type="password" data-set="pay_wxpay_api_key" data-kind="trim" placeholder="${s.pay_wxpay_api_key_set ? '已配置，留空保持不变' : '32 位密钥'}"></div>
+      </div></div>
+    </div>`;
+}
+
+/* ---------------- 邮箱登录 ---------------- */
+async function renderAdminEmail() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('邮箱登录');
+  let s;
+  try { s = await api('/api/admin/settings'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  $('#view').innerHTML = `
+    ${adminHead('EMAIL', '邮箱登录', 'SMTP 接入、邮箱后缀白名单与验证码策略。',
+      `<button class="btn btn-primary" data-act="settings-save">${icon('check')}保存</button>`)}
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><div class="section-title">${icon('mail')}SMTP</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">开启邮箱验证码登录</div><div class="sr-desc">登录页会出现「邮箱验证」入口；未注册邮箱按注册模式自动建号。</div></div><label class="switch"><input type="checkbox" data-set="email_login_enabled" data-kind="check" ${s.email_login_enabled ? 'checked' : ''}></label></div>
+        <div class="field-row"><div class="field"><label>SMTP 服务器</label><input class="input" data-set="smtp_host" data-kind="trim" value="${esc(s.smtp_host || '')}" placeholder="smtp.qq.com"></div>
+          <div class="field"><label>端口</label><input class="input" type="number" data-set="smtp_port" data-kind="num" value="${s.smtp_port || 465}"></div></div>
+        <div class="field-row"><div class="field"><label>加密方式</label><select class="select" data-set="smtp_security">
+          ${[['ssl','SSL/TLS（465）'],['starttls','STARTTLS（587）'],['none','不加密（25）']].map(([v,l]) => `<option value="${v}" ${s.smtp_security === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></div>
+          <div class="field"><label>发件人地址</label><input class="input" data-set="smtp_from" data-kind="trim" value="${esc(s.smtp_from || '')}" placeholder="notice@example.com"></div></div>
+        <div class="field-row"><div class="field"><label>SMTP 用户名</label><input class="input" data-set="smtp_user" data-kind="trim" value="${esc(s.smtp_user || '')}" autocomplete="off" placeholder="notice@example.com"></div>
+          <div class="field"><label>SMTP 密码 / 授权码</label><input class="input" type="password" data-set="smtp_password" data-kind="trim" placeholder="${s.smtp_password_set ? '已配置，留空保持不变' : '邮箱授权码'}"></div></div>
+        <div class="field"><label>发件人显示名</label><input class="input" data-set="smtp_from_name" data-kind="trim" value="${esc(s.smtp_from_name || '云盘共享')}"></div>
+        <div class="field"><label>发件测试</label>
+          <div class="row" style="gap:8px"><input class="input" id="smtp-test-to" placeholder="收件邮箱" style="flex:1">
+          <button class="btn" data-act="smtp-test">${icon('mail')}发送测试</button></div>
+          <div class="hint" id="smtp-test-result"></div></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('shield')}后缀白名单与策略</div></div><div class="card-body stack" style="gap:14px">
+        <div class="switch-row"><div><div class="sr-title">使用默认邮箱后缀白名单</div><div class="sr-desc">内置 QQ、163、126、Gmail、Outlook、iCloud 等常用后缀。</div></div><label class="switch"><input type="checkbox" data-set="email_use_default_whitelist" data-kind="check" ${s.email_use_default_whitelist !== false ? 'checked' : ''}></label></div>
+        <div class="field"><label>额外允许的邮箱后缀</label><textarea class="textarea" data-set="email_domain_whitelist" style="min-height:64px" placeholder="example.com&#10;@company.cn">${esc(s.email_domain_whitelist || '')}</textarea>
+          <div class="hint">每行一个，可写 <code class="inline-code">example.com</code> 或 <code class="inline-code">@example.com</code>；关闭默认白名单且这里为空时允许任意后缀。</div></div>
+        <div class="field-row"><div class="field"><label>验证码有效期（秒）</label><input class="input" type="number" min="60" data-set="email_code_ttl" data-kind="num" value="${s.email_code_ttl || 300}"></div>
+          <div class="field"><label>同邮箱发送间隔（秒）</label><input class="input" type="number" min="30" data-set="email_send_interval" data-kind="num" value="${s.email_send_interval || 60}"></div></div>
+        <div class="field"><label>同邮箱每小时最多发送</label><input class="input" type="number" min="0" data-set="email_hour_limit" data-kind="num" value="${s.email_hour_limit || 5}"><div class="hint">0 = 不限。</div></div>
+      </div></div>
+    </div>`;
+}
+
+/* ---------------- 限流 ---------------- */
+async function renderAdminLimits() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('限流');
+  let s;
+  try { s = await api('/api/admin/settings'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  $('#view').innerHTML = `
+    ${adminHead('LIMITS', '同公网 IP 限流', '按真实客户端公网 IP 统计下载、提交与验证码发送。',
+      `<button class="btn btn-primary" data-act="settings-save">${icon('check')}保存</button>`)}
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><div class="section-title">${icon('shield')}额度</div></div><div class="card-body stack" style="gap:14px">
+        <div class="field-row"><div class="field"><label>每 IP 下载次数</label><input class="input" type="number" min="0" data-set="limit_ip_downloads" data-kind="num" value="${s.limit_ip_downloads || 0}"></div>
+          <div class="field"><label>每 IP 提交任务</label><input class="input" type="number" min="0" data-set="limit_ip_submits" data-kind="num" value="${s.limit_ip_submits || 0}"></div></div>
+        <div class="field-row"><div class="field"><label>每 IP 获取验证码</label><input class="input" type="number" min="0" data-set="limit_ip_emails" data-kind="num" value="${s.limit_ip_emails || 0}"></div>
+          <div class="field"><label>统计窗口（分钟）</label><input class="input" type="number" min="1" data-set="limit_window_minutes" data-kind="num" value="${s.limit_window_minutes || 60}"></div></div>
+        <div class="notice info">${icon('info')}<div>0 = 不限。提交只统计通过校验的请求，失败不会占用额度。</div></div>
+      </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('globe')}客户端 IP</div></div><div class="card-body stack" style="gap:12px">
+        <div class="tiny muted" style="line-height:1.8">直连时使用真实对端地址；对端为内网（反向代理/Lucky）时读取 <code class="inline-code">X-Forwarded-For</code> 的第一个公网地址。</div>
+        <div class="notice">${icon('alert')}<div>如果代理没有透传 X-Forwarded-For，所有用户会被算成同一个代理 IP，容易出现整站被限。</div></div>
+      </div></div>
+    </div>`;
 }
 
 async function refreshUpdateStatus() {
@@ -1880,71 +2008,6 @@ async function refreshUpdateStatus() {
   } catch (e) {
     box.innerHTML = `<span class="tiny muted">更新检查暂不可用</span>`;
   }
-}
-
-function settingsPayload() {
-  return {
-    site_name: $('#s-site-name').value.trim(),
-    announcement: $('#s-announcement').value.trim(),
-    register_mode: $('#s-register-mode').value,
-    allow_user_delete: $('#s-allow-delete').checked,
-    storage_root: $('#s-storage-root').value.trim(),
-    max_storage_bytes: Math.round(Number($('#s-max-storage').value || 0) * (1024 ** 3)),
-    max_task_bytes: Math.round(Number($('#s-max-task').value || 0) * (1024 ** 3)),
-    default_quota_bytes: Math.round(Number($('#s-default-quota').value || 0) * (1024 ** 3)),
-    default_quota_period: $('#s-default-period').value,
-    default_speed_kbps: Number($('#s-default-speed').value || 0),
-    default_max_tasks: Number($('#s-default-tasks').value || 0),
-    default_retention_days: Number($('#s-default-retention').value || 7),
-    global_speed_kbps: Number($('#s-global-speed').value || 0),
-    worker_concurrency: Number($('#s-workers').value || 2),
-    auto_update: $('#s-auto-update') ? $('#s-auto-update').checked : true,
-    plans_enabled: $('#s-plans-enabled') ? $('#s-plans-enabled').checked : false,
-    pay_manual_enabled: $('#s-pay-manual') ? $('#s-pay-manual').checked : true,
-    pay_manual_note: $('#s-manual-note') ? $('#s-manual-note').value : '',
-    pay_alipay_enabled: $('#s-pay-alipay') ? $('#s-pay-alipay').checked : false,
-    pay_alipay_app_id: $('#s-alipay-appid') ? $('#s-alipay-appid').value.trim() : '',
-    pay_alipay_mode: $('#s-alipay-mode') ? $('#s-alipay-mode').value : 'page',
-    pay_alipay_private_key: $('#s-alipay-priv') ? $('#s-alipay-priv').value.trim() : '',
-    pay_alipay_public_key: $('#s-alipay-pub') ? $('#s-alipay-pub').value.trim() : '',
-    pay_wxpay_enabled: $('#s-pay-wxpay') ? $('#s-pay-wxpay').checked : false,
-    pay_wxpay_app_id: $('#s-wx-appid') ? $('#s-wx-appid').value.trim() : '',
-    pay_wxpay_mch_id: $('#s-wx-mchid') ? $('#s-wx-mchid').value.trim() : '',
-    pay_wxpay_api_key: $('#s-wx-key') ? $('#s-wx-key').value.trim() : '',
-    pay_notify_base: $('#s-notify-base') ? $('#s-notify-base').value.trim() : '',
-    email_login_enabled: $('#s-email-login') ? $('#s-email-login').checked : false,
-    smtp_host: $('#s-smtp-host') ? $('#s-smtp-host').value.trim() : '',
-    smtp_port: $('#s-smtp-port') ? Number($('#s-smtp-port').value || 465) : 465,
-    smtp_security: $('#s-smtp-security') ? $('#s-smtp-security').value : 'ssl',
-    smtp_from: $('#s-smtp-from') ? $('#s-smtp-from').value.trim() : '',
-    smtp_user: $('#s-smtp-user') ? $('#s-smtp-user').value.trim() : '',
-    smtp_password: $('#s-smtp-pass') ? $('#s-smtp-pass').value.trim() : '',
-    smtp_from_name: $('#s-smtp-name') ? $('#s-smtp-name').value.trim() : '云盘共享',
-    email_use_default_whitelist: $('#s-email-default-wl') ? $('#s-email-default-wl').checked : true,
-    email_domain_whitelist: $('#s-email-wl') ? $('#s-email-wl').value : '',
-    email_code_ttl: $('#s-email-ttl') ? Number($('#s-email-ttl').value || 300) : 300,
-    email_send_interval: $('#s-email-interval') ? Number($('#s-email-interval').value || 60) : 60,
-    email_hour_limit: $('#s-email-hour') ? Number($('#s-email-hour').value || 0) : 0,
-    limit_ip_downloads: $('#s-limit-dl') ? Number($('#s-limit-dl').value || 0) : 0,
-    limit_ip_submits: $('#s-limit-sub') ? Number($('#s-limit-sub').value || 0) : 0,
-    limit_ip_emails: $('#s-limit-mail') ? Number($('#s-limit-mail').value || 0) : 0,
-    limit_window_minutes: $('#s-limit-window') ? Number($('#s-limit-window').value || 60) : 60,
-  };
-}
-
-async function saveSettingsSilent() {
-  await api('/api/admin/settings', { method: 'PUT', body: settingsPayload() });
-}
-
-async function saveSettings() {
-  const body = settingsPayload();
-  try {
-    const res = await api('/api/admin/settings', { method: 'PUT', body });
-    toast(res.note || '设置已保存', 'success');
-    state.site.site_name = res.site_name;
-    document.querySelectorAll('.brand-name, .mobile-brand > span').forEach((el) => { el.textContent = res.site_name; });
-    renderAdminSettings();
-  } catch (e) { toast(e.message, 'error'); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2040,7 +2103,7 @@ document.addEventListener('click', async (e) => {
     if (act === 'account-add') { e.preventDefault(); openAccountModal(null); return; }
     if (act === 'user-add') { e.preventDefault(); openUserModal(null); return; }
     if (act === 'invite-create') { e.preventDefault(); createInvite(); return; }
-    if (act === 'settings-save') { e.preventDefault(); saveSettings(); return; }
+    if (act === 'settings-save') { e.preventDefault(); saveSettingsPage(() => router()); return; }
   }
   const authTab = e.target.closest('[data-auth-tab]');
   if (authTab) { e.preventDefault(); renderAuth(authTab.dataset.authTab); return; }
@@ -2053,7 +2116,7 @@ document.addEventListener('click', async (e) => {
     smtpTest.dataset.loading = 'true';
     if (box) box.textContent = '正在发送…';
     try {
-      await saveSettingsSilent();
+      await saveSettingsPage();
       await api('/api/admin/email/test', { method: 'POST', body: { to: to.trim() } });
       if (box) box.textContent = '发送成功，请查收收件箱（含垃圾邮件）。';
       toast('测试邮件已发送', 'success');
