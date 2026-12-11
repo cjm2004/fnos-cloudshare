@@ -28,6 +28,8 @@ from util import parse_baidu_share, safe_relpath
 APP_ID = "116623829"
 DEFAULT_BASE = "http://127.0.0.1:1000"
 DEFAULT_STAGING = "/vol1/1000/下载/暂存/CloudShare"
+# Written by the optional fnos-refresh helper; preferred over the stored cookie.
+DEFAULT_COOKIE_FILE = "/vol1/@appdata/cloudshare/fnos-cookie.json"
 
 
 class BaiduFnosProvider(Provider):
@@ -48,6 +50,10 @@ class BaiduFnosProvider(Provider):
                 "请填写飞牛 fnOS 登录 Cookie（至少包含 ost）。"
                 "在飞牛网页登录后打开百度网盘应用，从浏览器开发者工具复制 Cookie。",
                 "bad_config")
+        self.cookie_file = str(config.get("fnos_cookie_file") or DEFAULT_COOKIE_FILE).strip()
+        refreshed = self._read_cookie_file()
+        if refreshed:
+            self.cookie = refreshed
         staging = str(config.get("fnos_download_dir") or DEFAULT_STAGING).strip()
         # Migrate the legacy default (a shared user folder that the package
         # user cannot write to) to the dedicated subdirectory.
@@ -55,6 +61,22 @@ class BaiduFnosProvider(Provider):
             staging = DEFAULT_STAGING
         self.staging_root = staging
         self._user: dict[str, Any] | None = None
+
+    def _read_cookie_file(self) -> str:
+        """Return ``ost=...; osrt=...`` from the refresh file when available."""
+        try:
+            with open(self.cookie_file, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return ""
+        ost = str(data.get("ost") or "").strip()
+        osrt = str(data.get("osrt") or "").strip()
+        if not ost:
+            return ""
+        parts = [f"ost={ost}"]
+        if osrt:
+            parts.append(f"osrt={osrt}")
+        return "; ".join(parts)
 
     # -- local fnOS gateway ---------------------------------------------
 

@@ -117,6 +117,29 @@ CloudShare 复制到任务缓存 → 删除临时目录 → 按配额/限速提�
 
 文件落盘用同一卷的原子 rename，不再二次复制，不会额外占 I/O。速度仍取决于飞牛会员权益与资源热度，CloudShare 不做额外加速。
 
+## 飞牛登录态自动续期
+
+飞牛 Cookie 会过期，所以加了一个配套的自动续期服务（独立于应用，不随 FPK 升级丢失）：
+
+```text
+/vol1/@appdata/cloudshare/fnos-refresh/refresh.js     登录脚本（Node + Chromium）
+/vol1/@appdata/cloudshare/fnos-refresh/login.json     飞牛账号密码（600）
+/vol1/@appdata/cloudshare/fnos-cookie.json            刷新出的 ost/osrt（应用读取）
+systemd: cloudshare-fnos-refresh.timer                每 30 分钟跑一次
+```
+
+应用端会**优先读取 `fnos-cookie.json`**（含 `ost` + `osrt`），读不到才回退到账号页保存的 Cookie，所以不需要再手动粘贴。
+
+查看状态与手动触发：
+
+```bash
+systemctl status cloudshare-fnos-refresh.timer
+systemctl start cloudshare-fnos-refresh.service
+journalctl -u cloudshare-fnos-refresh.service -n 20
+```
+
+换飞牛密码后改 `login.json` 即可（`chmod 600`）。
+
 ### 飞牛登录态为什么会失效
 
 飞牛的 `ost` 是**网页会话 Cookie**，会自己过期：
