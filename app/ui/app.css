@@ -991,3 +991,9 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .plan-badge-inline { font-size: 10px; padding: 2px 8px; border-radius: 999px; flex: none;
   background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(45, 212, 191, .3);
   white-space: nowrap; }
+
+/* 支付方式：余额抵扣说明 + 禁用态 */
+.pay-channel { position: relative; }
+.pay-channel em { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.pay-channel.disabled { opacity: .55; cursor: not-allowed; }
+.balance-banner { border-color: rgba(45, 212, 191, .35); background: linear-gradient(135deg, rgba(45,212,191,.08), rgba(20,184,166,.04)); }

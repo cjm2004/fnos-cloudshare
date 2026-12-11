@@ -78,6 +78,7 @@ def public_user(user: dict) -> dict[str, Any]:
         "plan_id": int(user.get("plan_id") or 0),
         "plan_name": user.get("plan_name") or "",
         "plan_quota_bytes": int(user.get("plan_quota_bytes") or 0),
+        "balance_cents": int(user.get("balance_cents") or 0),
     }
 
 

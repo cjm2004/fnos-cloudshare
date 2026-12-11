@@ -1671,19 +1671,20 @@ async function renderAdminUsers() {
     ${adminHead('MEMBERS', '用户与限额', '在每位用户右侧点「编辑」，可设置可用网盘、下载配额、限速、并发任务数和缓存天数。', `<button class="btn btn-primary" data-act="user-add">${icon('plus')}新建用户</button>`)}
     <div class="notice info" style="margin-bottom:14px">${icon('info')}<div><b>用户限速与配额：</b>点用户行末的铅笔图标（手机端为「设置限额」）。限速单位是 KB/s（0 为不限），配额支持每天 / 每月 / 长期，修改后立即生效。</div></div>
     <div class="card"><div class="table-wrap"><table class="table">
-      <thead><tr><th>用户</th><th>权限</th><th>本期用量</th><th>限速 / 并发</th><th>状态</th><th>注册时间</th><th class="th-right">操作</th></tr></thead>
+      <thead><tr><th>用户</th><th>权限</th><th>本期用量</th><th>限速 / 并发</th><th>余额</th><th>状态</th><th>注册时间</th><th class="th-right">操作</th></tr></thead>
       <tbody>${users.map((u) => `<tr>
         <td><div class="user-cell"><div class="avatar ${u.role === 'admin' ? 'indigo' : ''}">${esc(initials(u.username))}</div>
           <div><div style="font-weight:600">${esc(u.username)}${u.role === 'admin' ? ' <span class="badge badge-indigo" style="margin-left:4px">管理员</span>' : ''}</div><div class="tiny muted">${u.task_count} 个任务</div>
-            <div class="mobile-user-action"><button class="btn btn-sm" data-user-grant="${u.id}">${icon('ticket')}赠送</button><button class="btn btn-sm btn-primary" data-user-edit="${u.id}">${icon('settings')}设置限额</button></div>
+            <div class="mobile-user-action"><button class="btn btn-sm" data-user-balance="${u.id}">${icon('wallet')}赠余额</button><button class="btn btn-sm" data-user-grant="${u.id}">${icon('ticket')}赠券</button><button class="btn btn-sm btn-primary" data-user-edit="${u.id}">${icon('settings')}设置限额</button></div>
           </div></div></td>
         <td><div class="row" style="gap:4px;flex-wrap:wrap">${(u.allowed_providers || []).map((p) => providerBadge(p)).join('') || '<span class="muted tiny">无</span>'}</div></td>
         <td style="min-width:150px"><div class="row-between tiny"><span>${fmtBytes(u.usage.used_bytes)}</span><span class="muted">${u.usage.quota_bytes ? fmtBytes(u.usage.quota_bytes) : '不限'}</span></div>
           <div class="meter ${u.usage.percent > 90 ? 'danger' : u.usage.percent > 70 ? 'warn' : ''}" style="margin-top:5px"><span style="width:${Math.min(100, u.usage.percent || 0)}%"></span></div></td>
         <td class="nowrap small">${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限'} / ${u.max_tasks || '∞'}</td>
+        <td class="nowrap mono">¥${((u.balance_cents || 0) / 100).toFixed(2)}</td>
         <td><span class="badge ${u.enabled ? 'badge-green' : 'badge-rose'} badge-dot">${u.enabled ? '正常' : '已禁用'}</span></td>
         <td class="nowrap muted small">${fmtDate(u.created_at)}</td>
-        <td class="th-right"><div class="table-actions"><button class="btn btn-ghost btn-sm" data-user-grant="${u.id}" title="赠送券">${icon('ticket')}</button><button class="btn btn-ghost btn-sm" data-user-edit="${u.id}">${icon('edit')}</button><button class="btn btn-ghost btn-sm" data-user-delete="${u.id}">${icon('trash')}</button></div></td>
+        <td class="th-right"><div class="table-actions"><button class="btn btn-ghost btn-sm" data-user-balance="${u.id}" title="赠送余额">${icon('wallet')}</button><button class="btn btn-ghost btn-sm" data-user-grant="${u.id}" title="赠送券">${icon('ticket')}</button><button class="btn btn-ghost btn-sm" data-user-edit="${u.id}">${icon('edit')}</button><button class="btn btn-ghost btn-sm" data-user-delete="${u.id}">${icon('trash')}</button></div></td>
       </tr>`).join('')}</tbody></table></div></div>`;
 }
 
@@ -2428,6 +2429,15 @@ document.addEventListener('click', async (e) => {
     catch (err) { toast(err.message, 'error'); }
     return;
   }
+  const userBalance = e.target.closest('[data-user-balance]');
+  if (userBalance) {
+    try {
+      const users = await api('/api/admin/users');
+      const u = users.find((x) => String(x.id) === String(userBalance.dataset.userBalance));
+      if (u) openGrantBalanceModal(u);
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   const grantBtn = e.target.closest('[data-user-grant]');
   if (grantBtn) {
     try { const users = await api('/api/admin/users'); const u = users.find((x) => String(x.id) === String(grantBtn.dataset.userGrant)); if (u) openGrantModal(u); }
@@ -2647,9 +2657,21 @@ async function renderPlans() {
   }
   const plan = d.plan || {};
   const plans0 = d.plans || [];
+  const balanceCents = state.me.balance_cents || 0;
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">PLANS</div><h1 class="page-title">套餐</h1>
       <div class="page-desc">套餐额度叠加在你原有配额上，先消耗原有额度再消耗套餐额度；限速与并发取更快/更多的一方；续费在当前到期时间上顺延。</div></div></div>
+    <div class="card card-pad balance-banner rise rise-2">
+      <div class="row-between" style="flex-wrap:wrap;gap:10px">
+        <div><div class="tiny muted">我的余额</div>
+          <div style="font-size:26px;font-weight:750;letter-spacing:-.02em">¥${esc((balanceCents / 100).toFixed(2))}</div>
+          <div class="tiny muted">购买套餐时可直接用余额抵扣，余额不足时请先充值。</div></div>
+        <div class="row" style="gap:8px">
+          <a class="btn btn-sm" href="#/wallet">${icon('list')}收支明细</a>
+          <button class="btn btn-sm btn-primary" data-act="topup-open">${icon('plus')}充值</button>
+        </div>
+      </div>
+    </div>
     ${plan.plan_id ? planBanner(plan, d.usage) : `<div class="notice info rise">${icon('info')}<div>你当前没有套餐，使用的是管理员设置的默认限额。购买套餐可提升配额与速度。</div></div>`}
     <div class="plan-grid mt16">
       ${plans0.map((p) => `<div class="card plan-card ${p.badge ? 'featured' : ''}">
@@ -2676,8 +2698,12 @@ function openBuyModal(planId) {
   const d = state.planCatalog || {};
   const plan = (d.plans || []).find((p) => String(p.id) === String(planId));
   if (!plan) return;
-  const channels = (d.channels || []).filter((c) => ['manual', 'alipay', 'wxpay'].includes(c));
-  const label = { manual: '联系管理员 / 手动确认', alipay: '支付宝', wxpay: '微信支付' };
+  const balanceCents = state.me.balance_cents || 0;
+  const priceCents = Math.round(Number(plan.price) * 100);
+  const hasBalanceChannel = (d.channels || []).includes('balance');
+  const channels = (d.channels || []).filter((c) => ['manual', 'alipay', 'wxpay', 'balance'].includes(c));
+  const label = { manual: '联系管理员 / 手动确认', alipay: '支付宝', wxpay: '微信支付', balance: '余额支付' };
+  const balanceEnough = balanceCents >= priceCents;
   const body = `<div class="stack" style="gap:14px">
     <div class="card card-pad" style="background:var(--panel-2)">
       <div class="row-between"><b>${esc(plan.name)}</b><span class="mono">¥${esc(plan.price)}</span></div>
@@ -2685,15 +2711,23 @@ function openBuyModal(planId) {
     </div>
     <div class="field"><label>支付方式</label>
       <div class="stack" style="gap:8px">
-        ${channels.map((c, i) => `<label class="pay-channel"><input type="radio" name="paych" value="${c}" ${i === 0 ? 'checked' : ''}><span>${icon(c === 'wxpay' ? 'wallet' : c === 'alipay' ? 'wallet' : 'user')}${label[c]}</span></label>`).join('')}
+        ${channels.map((c, i) => {
+          const isBalance = c === 'balance';
+          const disabled = isBalance && !balanceEnough;
+          const desc = isBalance
+            ? `余额 ¥${(balanceCents / 100).toFixed(2)}` + (balanceEnough ? `，抵扣后剩 ¥${((balanceCents - priceCents) / 100).toFixed(2)}` : `，还差 ¥${((priceCents - balanceCents) / 100).toFixed(2)}`)
+            : '';
+          return `<label class="pay-channel ${disabled ? 'disabled' : ''}"><input type="radio" name="paych" value="${c}" ${i === 0 && !disabled ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${icon(c === 'balance' ? 'wallet' : c === 'wxpay' ? 'wallet' : c === 'alipay' ? 'wallet' : 'user')}${label[c]}${desc ? `<em>${desc}</em>` : ''}</span></label>`;
+        }).join('')}
         ${channels.length ? '' : '<div class="tiny" style="color:var(--rose)">当前没有可用的支付方式，请联系管理员。</div>'}
       </div>
     </div>
     ${d.manual_note ? `<div class="notice info">${icon('info')}<div>${esc(d.manual_note)}</div></div>` : ''}
   </div>`;
+  const canPay = channels.some((c) => c !== 'balance') || (hasBalanceChannel && balanceEnough);
   openModal({
     title: '购买套餐', sub: esc(plan.name), body,
-    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="buy-go" ${channels.length ? '' : 'disabled'}>${icon('check')}确认支付</button>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="buy-go" ${canPay ? '' : 'disabled'}>${icon('check')}确认支付</button>`,
     onMount(root) {
       root.querySelector('#buy-go')?.addEventListener('click', async () => {
         const channel = (root.querySelector('input[name=paych]:checked') || {}).value;
@@ -2701,6 +2735,12 @@ function openBuyModal(planId) {
         const btn = root.querySelector('#buy-go'); btn.dataset.loading = 'true';
         try {
           const order = await api('/api/orders', { method: 'POST', body: { plan_id: plan.id, channel } });
+          if (order.status === 'paid') {
+            await refreshMe();
+            toast('余额支付成功，套餐已开通', 'success');
+            closeModal(); renderPlans();
+            return;
+          }
           if (order.pay_url) { window.open(order.pay_url, '_blank'); toast('已打开支付页面，支付完成后自动开通', 'success'); closeModal(); return; }
           if (order.code_url) { openPayQr(order); return; }
           openManualPay(order);
@@ -3024,6 +3064,40 @@ async function showAnnouncements(force) {
 }
 
 /* ---------------- admin: grant modal ---------------- */
+/* ---------------- 赠送余额 ---------------- */
+function openGrantBalanceModal(user) {
+  openModal({
+    title: '赠送余额', sub: user.username,
+    body: `<div class="stack" style="gap:14px">
+      <div class="card card-pad" style="background:var(--panel-2)"><b>${esc(user.username)}</b>
+        <div class="tiny muted" style="margin-top:4px">当前余额 ¥${((user.balance_cents || 0) / 100).toFixed(2)}</div></div>
+      <div class="field"><label>赠送金额（元）</label>
+        <div class="row wrap" style="gap:8px;margin-bottom:8px">
+          ${[5, 10, 20, 50, 100].map((v) => `<button class="btn btn-sm" data-gb-amt="${v}">¥${v}</button>`).join('')}
+        </div>
+        <input class="input" id="gb-amount" type="number" min="0.01" step="0.01" value="10"></div>
+      <div class="field"><label>备注（可选）</label><input class="input" id="gb-note" placeholder="例如 补偿 / 活动赠送"></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="gb-save">${icon('check')}赠送</button>`,
+    onMount(root) {
+      root.querySelectorAll('[data-gb-amt]').forEach((b) => b.addEventListener('click', () => {
+        root.querySelector('#gb-amount').value = b.dataset.gbAmt;
+      }));
+      root.querySelector('#gb-save').addEventListener('click', async () => {
+        const amount = Number(root.querySelector('#gb-amount').value || 0);
+        if (!(amount > 0)) { toast('请输入金额', 'error'); return; }
+        const note = root.querySelector('#gb-note').value.trim();
+        const btn = root.querySelector('#gb-save'); btn.dataset.loading = 'true';
+        try {
+          await api(`/api/admin/users/${user.id}/balance`, { method: 'POST', body: { amount, note: note || '管理员赠送' } });
+          toast('余额已赠送', 'success'); closeModal(); renderAdminUsers();
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
 function openGrantModal(user) {
   const body = `<div class="stack" style="gap:14px">
     <div class="card card-pad" style="background:var(--panel-2)"><b>${esc(user.username)}</b>
