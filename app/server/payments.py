@@ -20,7 +20,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Any
 
-CHANNELS = ("wxpay", "alipay", "manual")
+CHANNELS = ("wxpay", "alipay", "manual", "balance")
 
 
 # --------------------------------------------------------------------------

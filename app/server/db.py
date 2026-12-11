@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS users (
     quota_days INTEGER NOT NULL DEFAULT 30,
     quota_anchor_at INTEGER NOT NULL DEFAULT 0,
     egress_bytes INTEGER NOT NULL DEFAULT 0,
+    balance_cents INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     max_tasks INTEGER NOT NULL DEFAULT 2,
@@ -255,7 +256,8 @@ CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     order_no TEXT NOT NULL UNIQUE,
     user_id INTEGER NOT NULL,
-    plan_id INTEGER NOT NULL,
+    plan_id INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'plan',
     plan_name TEXT NOT NULL DEFAULT '',
     amount_cents INTEGER NOT NULL DEFAULT 0,
     channel TEXT NOT NULL DEFAULT 'manual',
@@ -341,6 +343,32 @@ CREATE TABLE IF NOT EXISTS announcement_dismissals (
 );
 CREATE INDEX IF NOT EXISTS idx_ann_dismiss ON announcement_dismissals(user_id, announcement_id);
 
+CREATE TABLE IF NOT EXISTS wallet_txns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'adjust',
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    balance_after INTEGER NOT NULL DEFAULT 0,
+    ref TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_user ON wallet_txns(user_id, id);
+
+CREATE TABLE IF NOT EXISTS refunds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_no TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    admin_note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    handled_at INTEGER NOT NULL DEFAULT 0,
+    handled_by INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_user ON refunds(user_id, id);
+
 CREATE TABLE IF NOT EXISTS usage_charges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -399,6 +427,7 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("egress_bytes", "INTEGER NOT NULL DEFAULT 0"),
             ("plan_cycle_start", "INTEGER NOT NULL DEFAULT 0"),
             ("plan_egress_start", "INTEGER NOT NULL DEFAULT 0"),
+            ("balance_cents", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in user_cols:
@@ -408,6 +437,9 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             conn.execute("ALTER TABLE plans ADD COLUMN egress_bytes INTEGER NOT NULL DEFAULT 0")
         if "quota_days" not in plan_cols:
             conn.execute("ALTER TABLE plans ADD COLUMN quota_days INTEGER NOT NULL DEFAULT 0")
+        order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)")}
+        if "kind" not in order_cols:
+            conn.execute("ALTER TABLE orders ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
         if "egress_days" not in plan_cols:
             conn.execute("ALTER TABLE plans ADD COLUMN egress_days INTEGER NOT NULL DEFAULT 0")
         grant_cols = {r["name"] for r in conn.execute("PRAGMA table_info(grants)")}

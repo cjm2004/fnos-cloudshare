@@ -207,6 +207,29 @@ def announcements_for(user_id: int) -> list[dict[str, Any]]:
     return out
 
 
+def announcements_all(user_id: int) -> list[dict[str, Any]]:
+    """All enabled announcements (newest first) with per-user dismissal state.
+
+    ``suppressed`` means the user dismissed it and is still inside the
+    hide_days window, so it no longer pops up on login.
+    """
+    now = int(time.time())
+    items = list_announcements()
+    with db.db() as conn:
+        dismissed = {r["announcement_id"]: int(r["at"] or 0) for r in conn.execute(
+            "SELECT announcement_id, MAX(at) AS at FROM announcement_dismissals "
+            "WHERE user_id=? GROUP BY announcement_id", (user_id,))}
+    out = []
+    for item in items:
+        last = dismissed.get(item["id"], 0)
+        hide = int(item["hide_days"] or 0)
+        suppressed = bool(last and hide > 0 and now - last < hide * 86400)
+        item["dismissed_at"] = last
+        item["suppressed"] = suppressed
+        out.append(item)
+    return out
+
+
 def dismiss(user_id: int, announcement_id: int) -> None:
     with db.db() as conn:
         exists = conn.execute("SELECT 1 FROM announcements WHERE id=?",

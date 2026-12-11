@@ -186,6 +186,7 @@ def order_json(row) -> dict[str, Any]:
         "amount_cents": int(row["amount_cents"] or 0),
         "amount": payments.money(row["amount_cents"]),
         "channel": row["channel"],
+        "kind": row["kind"] if "kind" in row.keys() else "plan",
         "status": row["status"],
         "trade_no": row["trade_no"],
         "code_url": row["code_url"],
@@ -229,9 +230,14 @@ def mark_paid(order_no: str, trade_no: str = "", raw: str = "") -> dict[str, Any
             return order_json(row)
         conn.execute("UPDATE orders SET status='paid', paid_at=?, trade_no=?, raw=? WHERE order_no=?",
                      (now, trade_no or order["trade_no"], raw[:4000], order_no))
-    plan = get_plan(int(order["plan_id"]))
-    if plan:
-        apply_plan(int(order["user_id"]), plan, order_no)
+    if order.get("kind") == "topup":
+        import wallet
+        wallet.credit(int(order["user_id"]), int(order["amount_cents"] or 0), "topup",
+                      note="余额充值", ref=order_no)
+    else:
+        plan = get_plan(int(order["plan_id"]))
+        if plan:
+            apply_plan(int(order["user_id"]), plan, order_no)
     db.audit("order.paid", f"{order['plan_name']} {payments.money(order['amount_cents'])}",
              actor_id=int(order["user_id"]), actor_name="")
     return order_json(get_order(order_no))

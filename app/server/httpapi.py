@@ -24,6 +24,7 @@ import payments
 import plans
 import ratelimit
 import services
+import wallet
 import updater
 import worker
 from config import cfg
@@ -39,7 +40,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.10.1"
+API_VERSION = "1.11.0"
 
 
 class ApiError(Exception):
@@ -1641,6 +1642,10 @@ class App:
     def my_announcements(self, ctx):
         return {"ok": True, "data": grants.announcements_for(self.user["id"])}
 
+    @route("GET", r"/api/announcements/all")
+    def all_announcements(self, ctx):
+        return {"ok": True, "data": grants.announcements_all(self.user["id"])}
+
     @route("POST", r"/api/announcements/(\d+)/dismiss")
     def dismiss_announcement(self, ctx, ann_id):
         try:
@@ -1728,6 +1733,8 @@ class App:
         if settings.get("pay_wxpay_enabled") and settings.get("pay_wxpay_app_id") \
                 and settings.get("pay_wxpay_mch_id") and settings.get("pay_wxpay_api_key"):
             channels.append("wxpay")
+        if wallet.balance(self.user["id"]) > 0:
+            channels.append("balance")
         return channels
 
     def _notify_base(self, ctx) -> str:
@@ -1763,6 +1770,121 @@ class App:
             "orders": plans.user_orders(self.user["id"], 5),
         }}
 
+    # ------------------------------------------------------------------
+    # wallet (余额) & refunds (退款)
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/wallet")
+    def my_wallet(self, ctx):
+        pending = [o for o in wallet.pending_topups(200)
+                   if int(o["user_id"]) == int(self.user["id"]) and o["status"] == "pending"]
+        return {"ok": True, "data": {
+            "balance_cents": wallet.balance(self.user["id"]),
+            "balance": payments.money(wallet.balance(self.user["id"])),
+            "txns": wallet.txns(self.user["id"], 50),
+            "pending_topups": [plans.order_json(o) for o in pending],
+        }}
+
+    @route("POST", r"/api/wallet/topup")
+    def wallet_topup(self, ctx):
+        settings = db.all_settings()
+        body = ctx["body"]
+        try:
+            cents = int(round(float(body.get("amount") or 0) * 100))
+        except (TypeError, ValueError):
+            raise ApiError("金额格式不正确", 400, "bad_amount")
+        channel = str(body.get("channel") or "manual")
+        if channel not in ("manual", "alipay", "wxpay", "balance"):
+            raise ApiError("不支持的支付方式", 400, "bad_channel")
+        if channel == "balance":
+            raise ApiError("充值不能用余额支付", 400, "bad_channel")
+        try:
+            order = wallet.create_topup(self.user["id"], cents, channel)
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_amount")
+        if channel == "manual":
+            qrs = []
+            for kind in ("wechat", "alipay"):
+                if str(settings.get(f"pay_qr_{kind}") or ""):
+                    qrs.append({"kind": kind, "url": f"/api/pay-qr/{kind}",
+                                "label": "微信收款码" if kind == "wechat" else "支付宝收款码"})
+            out = plans.order_json(order)
+            out["qrs"] = qrs
+            out["message"] = payments.manual_instructions(settings.get("pay_manual_note", ""))
+            return {"ok": True, "data": out}
+        subject = f"余额充值 {payments.money(cents)}"
+        try:
+            out = self._start_payment(order, channel, subject, settings,
+                                      self._notify_base(ctx), ctx["ip"])
+        except (payments.AlipayError, payments.WxpayError, RuntimeError) as exc:
+            plans.close_order(order["order_no"])
+            raise ApiError(f"创建支付失败：{exc}", 502, "pay_failed")
+        return {"ok": True, "data": out}
+
+    @route("POST", r"/api/refunds")
+    def create_refund(self, ctx):
+        try:
+            item = wallet.request_refund(self.user["id"], str(ctx["body"].get("order_no") or ""),
+                                         str(ctx["body"].get("reason") or ""))
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_refund")
+        return {"ok": True, "data": item}
+
+    @route("GET", r"/api/refunds")
+    def my_refunds(self, ctx):
+        return {"ok": True, "data": wallet.list_refunds(self.user["id"], 50)}
+
+    @route("POST", r"/api/admin/users/(\d+)/balance", admin=True)
+    def admin_balance_adjust(self, ctx, user_id):
+        user = self._user_by_id(int(user_id))
+        if not user:
+            raise ApiError("用户不存在", 404, "not_found")
+        try:
+            cents = int(round(float(ctx["body"].get("amount") or 0) * 100))
+        except (TypeError, ValueError):
+            raise ApiError("金额格式不正确", 400, "bad_amount")
+        note = str(ctx["body"].get("note") or "").strip()
+        if cents == 0:
+            raise ApiError("金额不能为 0", 400, "bad_amount")
+        try:
+            if cents > 0:
+                wallet.credit(int(user_id), cents, "adjust", note or "管理员增加余额",
+                              ref=f"admin:{self.user['id']}")
+            else:
+                wallet.debit(int(user_id), -cents, "adjust", note or "管理员扣减余额",
+                             ref=f"admin:{self.user['id']}")
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_amount")
+        return {"ok": True, "data": {"balance_cents": wallet.balance(int(user_id)),
+                                     "balance": payments.money(wallet.balance(int(user_id)))}}
+
+    @route("GET", r"/api/admin/refunds", admin=True)
+    def admin_refunds(self, ctx):
+        return {"ok": True, "data": wallet.list_refunds(None, 200)}
+
+    @route("POST", r"/api/admin/refunds/(\d+)/(approve|reject)", admin=True)
+    def admin_refund_handle(self, ctx, refund_id, action):
+        try:
+            item = wallet.handle_refund(int(refund_id), action == "approve",
+                                        str(ctx["body"].get("note") or ""), self.user["id"])
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_refund")
+        return {"ok": True, "data": item}
+
+    @route("GET", r"/api/admin/topups", admin=True)
+    def admin_topups(self, ctx):
+        return {"ok": True, "data": wallet.pending_topups(200)}
+
+    @route("POST", r"/api/admin/topups/([A-Za-z0-9]+)/(paid|cancel)", admin=True)
+    def admin_topup_handle(self, ctx, order_no, action):
+        row = plans.get_order(order_no)
+        if not row or row.get("kind") != "topup":
+            raise ApiError("充值订单不存在", 404, "not_found")
+        if action == "cancel":
+            plans.close_order(order_no)
+            return {"ok": True}
+        plans.mark_paid(order_no, trade_no=f"admin:{self.user['id']}")
+        return {"ok": True, "data": plans.order_json(plans.get_order(order_no))}
+
     @route("POST", r"/api/orders")
     def create_order(self, ctx):
         settings = db.all_settings()
@@ -1781,6 +1903,18 @@ class App:
         if channel not in available:
             raise ApiError("该支付方式暂不可用", 400, "channel_unavailable")
         plan = plans.plan_json(row)
+        if channel == "balance":
+            if wallet.balance(self.user["id"]) < int(row["price_cents"] or 0):
+                raise ApiError("余额不足，请先充值", 400, "insufficient_balance")
+            order = plans.create_order(self.user, row, "balance")
+            try:
+                wallet.debit(self.user["id"], int(order["amount_cents"] or 0), "purchase",
+                             note=f"购买 {plan['name']}", ref=order["order_no"])
+            except ValueError:
+                plans.close_order(order["order_no"])
+                raise ApiError("余额不足，请先充值", 400, "insufficient_balance")
+            plans.mark_paid(order["order_no"], trade_no="balance")
+            return {"ok": True, "data": plans.order_json(plans.get_order(order["order_no"]))}
         order = plans.create_order(self.user, row, channel)
         notify_base = self._notify_base(ctx)
         try:
@@ -1823,6 +1957,34 @@ class App:
         db.audit("order.create", f"{plan['name']} {order['channel']}", actor_id=self.user["id"],
                  actor_name=self.user["username"], ip=ctx["ip"])
         return {"ok": True, "data": order}
+
+    def _start_payment(self, order: dict[str, Any], channel: str, subject: str,
+                       settings: dict[str, Any], notify_base: str, client_ip: str = "") -> dict[str, Any]:
+        """Build the alipay / wxpay payload for an existing pending order."""
+        if channel == "alipay":
+            mode = str(settings.get("pay_alipay_mode") or "page")
+            pay_url = payments.alipay_pay_url(
+                {"app_id": settings.get("pay_alipay_app_id"),
+                 "private_key": settings.get("pay_alipay_private_key"),
+                 "gateway": settings.get("pay_alipay_gateway")},
+                order_no=order["order_no"], subject=subject,
+                amount_cents=int(order["amount_cents"]),
+                notify_url=f"{notify_base}/api/pay/alipay/notify",
+                return_url=f"{notify_base}/api/pay/return", mode=mode)
+            self._set_order_pay_url(order["order_no"], pay_url=pay_url)
+            order["pay_url"] = pay_url
+        elif channel == "wxpay":
+            code_url = payments.wxpay_native(
+                {"app_id": settings.get("pay_wxpay_app_id"),
+                 "mch_id": settings.get("pay_wxpay_mch_id"),
+                 "api_key": settings.get("pay_wxpay_api_key")},
+                order_no=order["order_no"], description=subject,
+                amount_cents=int(order["amount_cents"]),
+                notify_url=f"{notify_base}/api/pay/wxpay/notify", client_ip=client_ip)
+            self._set_order_pay_url(order["order_no"], code_url=code_url)
+            order["code_url"] = code_url
+        return plans.order_json(wallet.get_order(order["order_no"])) | {
+            k: order[k] for k in ("pay_url", "code_url") if order.get(k)}
 
     def _set_order_pay_url(self, order_no: str, pay_url: str = "", code_url: str = "") -> None:
         with db.db() as conn:
@@ -2151,6 +2313,8 @@ class App:
             "plan": plans.plan_status(user),
             "legal": {"enabled": bool(docs["enabled"]), "version": docs["version"],
                       "accepted": bool(docs["accepted"])},
+            "balance_cents": wallet.balance(user["id"]),
+            "balance": payments.money(wallet.balance(user["id"])),
             "pending_orders": pending_own,
             "pending_orders_review": pending_review,
             "voucher_count": len(usage.get("vouchers") or []),

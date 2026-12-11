@@ -337,6 +337,8 @@ function setMe(me) {
     // top-level flags from /api/auth/me drive nav & gates
     plans_enabled: !!me.plans_enabled,
     voucher_count: me.voucher_count || 0,
+    balance_cents: me.balance_cents || 0,
+    balance: me.balance || '0.00',
     pending_orders: me.pending_orders || 0,
     pending_orders_review: me.pending_orders_review || 0,
     voucher_total_bytes: me.voucher_total_bytes || 0,
@@ -591,6 +593,9 @@ function navItems() {
     items.push({ route: 'orders', label: '我的订单', icon: 'list',
                  badge: state.me.pending_orders || 0 });
   }
+  if (state.me) {
+    items.push({ route: 'wallet', label: '钱包', icon: 'wallet' });
+  }
   if (state.me && (state.me.voucher_count || 0) > 0) {
     items.push({ route: 'grants', label: '我的券', icon: 'ticket' });
   }
@@ -602,6 +607,8 @@ function navItems() {
       { route: 'invites', label: '邀请码', icon: 'ticket' },
       { route: 'admin-plans', label: '套餐管理', icon: 'wallet' },
       { route: 'admin-orders', label: '订单审核', icon: 'list',
+        badge: state.me.pending_orders_review || 0 },
+      { route: 'admin-refunds', label: '退款/充值', icon: 'wallet',
         badge: state.me.pending_orders_review || 0 },
       { route: 'admin-grants', label: '赠送券', icon: 'ticket' },
       { route: 'admin-announcements', label: '公告', icon: 'bell' },
@@ -649,6 +656,7 @@ function renderShell() {
       <div class="mobile-top">
         <div class="mobile-brand"><div class="brand-mark">${LOGO_SVG}</div><span>${esc(state.site?.site_name || '云盘共享')}</span></div>
         <div class="mobile-actions">
+          <button class="icon-btn" data-act="ann-center" aria-label="公告中心" title="公告中心">${icon('bell')}</button>
           <button class="icon-btn" data-act="theme" aria-label="切换主题"><span data-theme-icon></span></button>
           <button class="icon-btn" data-act="logout" aria-label="退出登录">${icon('logout')}</button>
         </div>
@@ -706,6 +714,8 @@ function router() {
   else if (route === 'admin-grants' && isAdmin()) renderAdminGrants();
   else if (route === 'grants') renderMyGrants();
   else if (route === 'orders') renderMyOrders();
+  else if (route === 'wallet') renderWallet();
+  else if (route === 'admin-refunds' && isAdmin()) renderAdminRefunds();
   else if (route === 'admin-payments' && isAdmin()) renderAdminPayments();
   else if (route === 'admin-email' && isAdmin()) renderAdminEmail();
   else if (route === 'admin-limits' && isAdmin()) renderAdminLimits();
@@ -819,6 +829,7 @@ async function renderDashboard() {
         <div class="page-desc">${new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })} · 今天也把喜欢的资源放进自己的网盘吧</div>
       </div>
       <div class="row">
+        <button class="icon-btn" data-act="ann-center" aria-label="公告中心" title="公告中心">${icon('bell')}</button>
         <button class="btn btn-primary" data-act="open-submit">${icon('plus')}提交分享链接</button>
       </div>
     </div>
@@ -1309,6 +1320,24 @@ async function deleteTask(id) {
   catch (e) { toast(e.message, 'error'); }
 }
 
+function promptText(title, hint = '') {
+  return new Promise((resolve) => {
+    let done = false;
+    openModal({
+      title, body: `<div class="field"><label>${esc(hint || '说明')}</label>
+        <textarea class="textarea" id="prompt-text" style="min-height:80px"></textarea></div>`,
+      foot: `<button class="btn btn-ghost" data-modal-close id="prompt-cancel">取消</button>
+             <button class="btn btn-primary" id="prompt-ok">确定</button>`,
+      onMount(root) {
+        const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+        root.querySelector('#prompt-ok').addEventListener('click', () => finish(root.querySelector('#prompt-text').value));
+        root.querySelector('#prompt-cancel').addEventListener('click', () => finish(null));
+      },
+      onClose: () => { if (!done) { done = true; resolve(null); } },
+    });
+  });
+}
+
 function confirmAction(title, message, danger = true) {
   return new Promise((resolve) => {
     let done = false;
@@ -1352,6 +1381,7 @@ async function renderAdminOverview() {
       <a class="card admin-link" href="#/invites"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>邀请码</b><small>生成 / 管理</small></span></a>
       <a class="card admin-link" href="#/accounts"><span class="admin-link-icon" style="color:var(--accent)">${icon('server')}</span><span><b>网盘账号</b><small>扫码 / Cookie</small></span></a>
       <a class="card admin-link" href="#/admin-tasks"><span class="admin-link-icon" style="color:var(--blue)">${icon('list')}</span><span><b>任务管理</b><small>重试 / 清理</small></span></a>
+      <a class="card admin-link" href="#/admin-refunds"><span class="admin-link-icon" style="color:var(--amber)">${icon('wallet')}</span><span><b>退款 / 充值</b><small>审批退款 · 确认充值</small></span></a>
       <a class="card admin-link" href="#/admin-grants"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>赠送券</b><small>容量券 / 高速券</small></span></a>
       <a class="card admin-link" href="#/admin-announcements"><span class="admin-link-icon" style="color:var(--blue)">${icon('bell')}</span><span><b>公告</b><small>登录弹窗 / 倒计时</small></span></a>
       <a class="card admin-link" href="#/admin-plans"><span class="admin-link-icon" style="color:var(--accent)">${icon('wallet')}</span><span><b>套餐管理</b><small>容量 / 限时 / 价格</small></span></a>
@@ -1670,6 +1700,12 @@ function openUserModal(user = null) {
     </div>
     <div class="field-row mt12">
       <div class="field"><label>容量 · 入库（GB，0 为不限）</label><input class="input" type="number" step="0.1" min="0" id="u-quota" value="${user ? (user.quota_bytes ? fmtGB(user.quota_bytes) : '0') : '20'}"><div class="hint">网盘 → NAS 的转存量，落盘时扣。</div></div>
+      <div class="field"><label>余额（元，正数增加 / 负数扣减）</label>
+        <div class="row" style="gap:8px">
+          <input class="input" type="number" step="0.01" id="u-balance" value="0" style="flex:1">
+          <span class="badge" style="align-self:center">当前 ¥${user ? ((user.balance_cents || 0) / 100).toFixed(2) : '0.00'}</span>
+        </div>
+        <div class="hint">保存后会记一条「管理员调整」流水；留 0 表示不调整。</div></div>
       <div class="field"><label>下载容量 · 出库（GB，0 为不限）</label><input class="input" type="number" step="0.01" min="0" id="u-egress" value="${user ? (user.egress_bytes ? fmtGB(user.egress_bytes) : '0') : '0'}"><div class="hint">NAS → 用户浏览器的传输量，按实际发送字节扣。</div></div>
       <div class="field"><label>周期天数（0 = 长期不重置）</label><input class="input" type="number" min="0" max="3650" id="u-period" value="${user ? (user.quota_days || 0) : 30}"><div class="hint">按天数循环，到期自动归零重新计算已用配额。</div></div>
     </div>
@@ -1697,6 +1733,7 @@ function openUserModal(user = null) {
           quota_bytes: Math.round(Number(root.querySelector('#u-quota').value || 0) * (1024 ** 3)),
           egress_bytes: Math.round(Number(root.querySelector('#u-egress').value || 0) * (1024 ** 3)),
           quota_days: Number(root.querySelector('#u-period').value || 0),
+          __balance: Number(root.querySelector('#u-balance')?.value || 0),
           speed_kbps: Number(root.querySelector('#u-speed').value || 0),
           max_tasks: Number(root.querySelector('#u-max').value || 0),
           retention_days: Number(root.querySelector('#u-retention').value || 7),
@@ -1708,9 +1745,15 @@ function openUserModal(user = null) {
         if (isEdit) payload.enabled = root.querySelector('#u-enabled').checked;
         const btn = root.querySelector('#u-save');
         btn.dataset.loading = 'true';
+        const balanceDelta = Number(payload.__balance || 0);
+        delete payload.__balance;
         try {
           if (isEdit) await api(`/api/admin/users/${user.id}`, { method: 'PUT', body: payload });
           else await api('/api/admin/users', { method: 'POST', body: payload });
+          if (isEdit && balanceDelta) {
+            await api(`/api/admin/users/${user.id}/balance`,
+                      { method: 'POST', body: { amount: balanceDelta, note: '管理员调整' } });
+          }
           toast('用户已保存', 'success'); closeModal(); renderAdminUsers();
         } catch (e) { toast(e.message, 'error'); }
         finally { btn.dataset.loading = 'false'; }
@@ -2259,6 +2302,66 @@ document.addEventListener('click', async (e) => {
       body: `<div class="legal-body" style="max-height:60vh;border:1px solid var(--line);border-radius:12px;padding:12px">${esc(docs.terms.body).replace(/\n/g, '<br>')}</div>`,
       foot: `<button class="btn btn-ghost" data-modal-close>关闭</button>`,
     });
+    return;
+  }
+  const annCenter = e.target.closest('[data-act="ann-center"]');
+  if (annCenter) {
+    e.preventDefault();
+    openAnnouncementCenter();
+    return;
+  }
+  const topupOpen = e.target.closest('[data-act="topup-open"]');
+  if (topupOpen) {
+    e.preventDefault();
+    try { state.wallet = state.wallet || await api('/api/wallet'); } catch (err) { /* ignore */ }
+    openTopupModal(); return;
+  }
+  const topupPay = e.target.closest('[data-topup-pay]');
+  if (topupPay) {
+    try {
+      const o = await api(`/api/orders/${topupPay.dataset.topupPay}`);
+      openManualPay(o);
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const refundReq = e.target.closest('[data-refund-request]');
+  if (refundReq) {
+    const o = (state.myOrders || []).find((x) => x.order_no === refundReq.dataset.refundRequest);
+    if (o) openRefundModal(o);
+    return;
+  }
+  const refundApprove = e.target.closest('[data-refund-approve]');
+  if (refundApprove) {
+    const ok = await confirmAction('同意退款', '金额将进入用户余额，确定吗？');
+    if (!ok) return;
+    try { await api(`/api/admin/refunds/${refundApprove.dataset.refundApprove}/approve`, { method: 'POST', body: {} });
+      toast('已退款到余额', 'success'); renderAdminRefunds(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const refundReject = e.target.closest('[data-refund-reject]');
+  if (refundReject) {
+    const reason = await promptText('拒绝退款', '可以填写拒绝原因（选填）');
+    if (reason === null) return;
+    try { await api(`/api/admin/refunds/${refundReject.dataset.refundReject}/reject`, { method: 'POST', body: { note: reason } });
+      toast('已拒绝', 'success'); renderAdminRefunds(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const topupPaid = e.target.closest('[data-topup-paid]');
+  if (topupPaid) {
+    const ok = await confirmAction('确认充值到账', '金额将加入用户余额。');
+    if (!ok) return;
+    try { await api(`/api/admin/topups/${topupPaid.dataset.topupPaid}/paid`, { method: 'POST', body: {} });
+      toast('已到账', 'success'); renderAdminRefunds(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const topupCancel = e.target.closest('[data-topup-cancel]');
+  if (topupCancel) {
+    try { await api(`/api/admin/topups/${topupCancel.dataset.topupCancel}/cancel`, { method: 'POST', body: {} });
+      toast('已关闭', 'success'); renderAdminRefunds(); }
+    catch (err) { toast(err.message, 'error'); }
     return;
   }
   const orderPay = e.target.closest('[data-order-pay]');
@@ -3006,7 +3109,7 @@ function openAnnouncementEditor(item) {
       <div class="field"><label>内容</label><textarea class="textarea" id="a-body" style="min-height:120px">${esc(a.body)}</textarea></div>
       <div class="field-row">
         <div class="field"><label>倒计时（秒，0 可立即关闭）</label><input class="input" type="number" min="0" max="600" id="a-sec" value="${a.require_seconds}"></div>
-        <div class="field"><label>关闭后多少天不再弹出（0 = 每次登录都弹）</label><input class="input" type="number" min="0" id="a-days" value="${a.hide_days}"></div>
+        <div class="field"><label>关闭后多少天不再弹出（0 = 每次登录都弹）</label><input class="input" type="number" min="0" id="a-days" value="${a.hide_days}"><div class="hint">只有用户点了关闭按钮，「N 天不再显示」才生效；没点的话每次登录都会弹出。</div></div>
       </div>
       <div class="switch-row"><div><div class="sr-title">启用</div></div><label class="switch"><input type="checkbox" id="a-enabled" ${a.enabled ? 'checked' : ''}></label></div>
     </div>`,
@@ -3152,11 +3255,14 @@ async function renderMyOrders() {
   if (!state.me) { renderAuth(); return; }
   const seq = ++state.renderSeq;
   $('#view').innerHTML = loadingView('我的订单');
-  let list;
-  try { list = await api('/api/orders'); } catch (e) {
+  let list, refunds = [];
+  try {
+    [list, refunds] = await Promise.all([api('/api/orders'), api('/api/refunds')]);
+  } catch (e) {
     $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
   }
   if (seq !== state.renderSeq) return;
+  state.myOrders = list;
   const online = new Set(['alipay', 'wxpay']);
   const statusOf = (o) => {
     if (o.status === 'pending') return online.has(o.channel) ? '待支付' : '等待确认';
@@ -3167,6 +3273,7 @@ async function renderMyOrders() {
     return { paid: 'badge-green', canceled: 'badge', expired: 'badge-rose' }[o.status] || 'badge';
   };
   const pending = list.filter((o) => o.status === 'pending');
+  const refundOf = (no) => (refunds || []).find((r) => r.order_no === no);
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">ORDERS</div><h1 class="page-title">我的订单</h1>
       <div class="page-desc">扫码付款后把订单号或截图发给管理员，管理员确认到账后套餐会自动开通。</div></div></div>
@@ -3183,7 +3290,191 @@ async function renderMyOrders() {
         <td class="th-right"><div class="table-actions">
           ${o.status === 'pending' ? `<button class="btn btn-sm ${online.has(o.channel) ? 'btn-primary' : ''}" data-order-pay="${esc(o.order_no)}">${online.has(o.channel) ? '继续支付' : '查看收款码'}</button>
             <button class="btn btn-sm btn-ghost" data-order-cancel="${esc(o.order_no)}">取消</button>` : ''}
+          ${o.status === 'paid' && o.kind !== 'topup' && !refundOf(o.order_no)
+            ? `<button class="btn btn-sm btn-ghost" data-refund-request="${esc(o.order_no)}">申请退款</button>` : ''}
+          ${(() => { const r = refundOf(o.order_no);
+            return r ? `<span class="badge ${r.status === 'approved' ? 'badge-green' : r.status === 'rejected' ? 'badge-rose' : 'badge-amber'}">${{approved:'已退款',rejected:'退款被拒',pending:'退款待审'}[r.status] || r.status}</span>` : ''; })()}
         </div></td>
       </tr>`).join('') || `<tr><td colspan="7">${emptyState('list', '还没有订单', '去套餐页挑一个吧。')}</td></tr>`}</tbody>
     </table></div></div>`;
+}
+
+/* ================================================================== */
+/* wallet (余额) & refunds                                             */
+/* ================================================================== */
+async function renderWallet() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('我的钱包');
+  let d;
+  try { d = await api('/api/wallet'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  state.wallet = d;
+  const pending = d.pending_topups || [];
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">WALLET</div><h1 class="page-title">我的钱包</h1>
+      <div class="page-desc">余额可直接购买套餐；退款审批通过后也会退到这里。</div></div></div>
+    <div class="card card-pad rise rise-2">
+      <div class="row-between"><div class="tiny muted">当前余额</div>
+        <button class="btn btn-sm btn-primary" data-act="topup-open">${icon('plus')}充值</button></div>
+      <div style="font-size:34px;font-weight:750;letter-spacing:-.02em;margin:6px 0">¥${esc(d.balance)}</div>
+      ${pending.length ? `<div class="notice" style="margin-top:8px;border-color:rgba(251,191,36,.35);color:var(--amber)">${icon('alert')}<div>有 ${pending.length} 笔充值等待管理员确认。</div></div>` : ''}
+    </div>
+    ${pending.length ? `<div class="section-head mt24"><div class="section-title">${icon('wallet')}待确认充值</div></div>
+      <div class="card"><div class="table-wrap"><table class="table">
+        <thead><tr><th>订单号</th><th>金额</th><th>渠道</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+        <tbody>${pending.map((o) => `<tr>
+          <td class="mono tiny">${esc(o.order_no)}</td><td class="mono">¥${esc(o.amount)}</td>
+          <td>${o.channel === 'manual' ? '扫码' : o.channel === 'alipay' ? '支付宝' : '微信'}</td>
+          <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
+          <td class="th-right"><button class="btn btn-sm" data-topup-pay="${esc(o.order_no)}">查看收款码</button></td>
+        </tr>`).join('')}</tbody></table></div></div>` : ''}
+    <div class="section-head mt24"><div class="section-title">${icon('list')}收支明细</div></div>
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>类型</th><th>金额</th><th>余额</th><th>说明</th><th>时间</th></tr></thead>
+      <tbody>${(d.txns || []).map((t) => `<tr>
+        <td>${esc(t.kind_label)}</td>
+        <td class="mono" style="color:${t.positive ? 'var(--green)' : 'var(--rose)'}">${t.positive ? '+' : '-'}¥${esc(t.amount)}</td>
+        <td class="mono tiny muted">¥${(t.balance_after_cents / 100).toFixed(2)}</td>
+        <td class="tiny">${esc(t.note)}</td>
+        <td class="tiny muted">${new Date(t.created_at * 1000).toLocaleString('zh-CN')}</td>
+      </tr>`).join('') || `<tr><td colspan="5">${emptyState('wallet', '还没有流水记录')}</td></tr>`}</tbody></table></div></div>`;
+}
+
+function openTopupModal() {
+  const channels = (state.wallet && state.wallet.channels) || [];
+  openModal({
+    title: '充值余额', body: `<div class="stack" style="gap:14px">
+      <div class="field"><label>金额（元）</label>
+        <div class="row wrap" style="gap:8px;margin-bottom:8px">
+          ${[10, 20, 50, 100, 200].map((v) => `<button class="btn btn-sm" data-topup-amt="${v}">¥${v}</button>`).join('')}
+        </div>
+        <input class="input" id="topup-amount" type="number" min="1" step="0.01" value="20"></div>
+      <div class="field"><label>支付方式</label>
+        <div class="row wrap" style="gap:8px">
+          <label class="pay-channel"><input type="radio" name="topup-ch" value="manual" checked><span>扫码转账（管理员确认）</span></label>
+          <label class="pay-channel"><input type="radio" name="topup-ch" value="alipay"><span>支付宝</span></label>
+          <label class="pay-channel"><input type="radio" name="topup-ch" value="wxpay"><span>微信支付</span></label>
+        </div></div>
+      <div class="notice info">${icon('info')}<div>扫码转账后把订单号或截图发给管理员；在线支付会自动到账。</div></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="topup-go">去支付</button>`,
+    onMount(root) {
+      root.querySelectorAll('[data-topup-amt]').forEach((b) => b.addEventListener('click', () => {
+        root.querySelector('#topup-amount').value = b.dataset.topupAmt;
+      }));
+      root.querySelector('#topup-go').addEventListener('click', async () => {
+        const amount = Number(root.querySelector('#topup-amount').value || 0);
+        const channel = root.querySelector('input[name=topup-ch]:checked').value;
+        if (!(amount > 0)) { toast('请输入金额', 'error'); return; }
+        try {
+          const res = await api('/api/wallet/topup', { method: 'POST', body: { amount, channel } });
+          closeModal();
+          if (channel === 'manual') openManualPay(res);
+          else openPayQr(res);
+          renderWallet();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    },
+  });
+}
+
+async function openRefundModal(order) {
+  openModal({
+    title: '申请退款', sub: `订单 ${order.order_no}`,
+    body: `<div class="stack" style="gap:14px">
+      <div class="row-between"><span>套餐</span><b>${esc(order.plan_name)}</b></div>
+      <div class="row-between"><span>金额</span><b class="mono">¥${esc(order.amount)}</b></div>
+      <div class="field"><label>退款理由</label><textarea class="textarea" id="refund-reason" style="min-height:90px" placeholder="例如：买错了套餐 / 重复购买"></textarea></div>
+      <div class="notice info">${icon('info')}<div>管理员同意后金额会退到你的钱包余额，可直接用于购买其它套餐。</div></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="refund-go">提交申请</button>`,
+    onMount(root) {
+      root.querySelector('#refund-go').addEventListener('click', async () => {
+        const reason = root.querySelector('#refund-reason').value.trim();
+        if (reason.length < 2) { toast('请填写退款理由', 'error'); return; }
+        try {
+          await api('/api/refunds', { method: 'POST', body: { order_no: order.order_no, reason } });
+          toast('已提交，等待管理员审批', 'success'); closeModal(); renderMyOrders();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    },
+  });
+}
+
+async function renderAdminRefunds() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('退款审核');
+  let list, topups;
+  try { [list, topups] = await Promise.all([api('/api/admin/refunds'), api('/api/admin/topups')]); }
+  catch (e) { $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return; }
+  if (seq !== state.renderSeq) return;
+  const pendingRefunds = list.filter((r) => r.status === 'pending');
+  const pendingTopups = (topups || []).filter((o) => o.status === 'pending');
+  const st = { pending: '待审批', approved: '已退款', rejected: '已拒绝' };
+  const cl = { pending: 'badge-amber', approved: 'badge-green', rejected: 'badge-rose' };
+  $('#view').innerHTML = `
+    ${adminHead('REFUNDS', '退款与充值审核', '退款审批通过后金额进入用户余额；手动充值需要在这里确认到账。',
+      `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
+    <div class="section-head"><div class="section-title">${icon('wallet')}待确认充值（${pendingTopups.length}）</div></div>
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>订单号</th><th>用户</th><th>金额</th><th>渠道</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+      <tbody>${pendingTopups.map((o) => `<tr>
+        <td class="mono tiny">${esc(o.order_no)}</td><td>${esc(o.username || '-')}</td>
+        <td class="mono">¥${(o.amount_cents / 100).toFixed(2)}</td>
+        <td>${o.channel === 'manual' ? '扫码' : o.channel === 'alipay' ? '支付宝' : '微信'}</td>
+        <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
+        <td class="th-right"><div class="table-actions">
+          <button class="btn btn-sm btn-primary" data-topup-paid="${esc(o.order_no)}">确认到账</button>
+          <button class="btn btn-sm btn-ghost" data-topup-cancel="${esc(o.order_no)}">关闭</button>
+        </div></td></tr>`).join('') || `<tr><td colspan="6">${emptyState('wallet', '没有待确认的充值')}</td></tr>`}</tbody>
+    </table></div></div>
+    <div class="section-head mt28"><div class="section-title">${icon('list')}退款申请</div></div>
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>订单号</th><th>用户</th><th>金额</th><th>理由</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+      <tbody>${list.map((r) => `<tr>
+        <td class="mono tiny">${esc(r.order_no)}</td><td>${esc(r.username || '-')}</td>
+        <td class="mono">¥${esc(r.amount)}</td>
+        <td class="tiny" style="max-width:200px">${esc(r.reason)}</td>
+        <td><span class="badge ${cl[r.status] || 'badge'}">${st[r.status] || r.status}</span>
+          ${r.admin_note ? `<div class="tiny muted">${esc(r.admin_note)}</div>` : ''}</td>
+        <td class="tiny muted">${new Date(r.created_at * 1000).toLocaleDateString('zh-CN')}</td>
+        <td class="th-right"><div class="table-actions">
+          ${r.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-refund-approve="${r.id}">同意退款</button>
+            <button class="btn btn-sm btn-ghost" data-refund-reject="${r.id}">拒绝</button>` : ''}
+        </div></td></tr>`).join('') || `<tr><td colspan="7">${emptyState('inbox', '没有退款申请')}</td></tr>`}</tbody>
+    </table></div></div>`;
+}
+
+/* ---------------- 公告中心（右上角铃铛） ---------------- */
+async function openAnnouncementCenter() {
+  let list;
+  try { list = await api('/api/announcements/all'); } catch (e) {
+    toast(e.message, 'error'); return;
+  }
+  if (!list || !list.length) {
+    toast('暂无公告', 'info'); return;
+  }
+  const fmt = (ts) => new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  openModal({
+    title: '公告中心', sub: `共 ${list.length} 条公告，按时间从新到旧排列`,
+    xwide: true,
+    body: `<div class="ann-list">${list.map((a) => `
+      <div class="ann-item">
+        <div class="ann-item-head">
+          <div class="ann-item-title">${esc(a.title || '（无标题）')}</div>
+          <span class="tiny muted nowrap">${fmt(a.created_at)}</span>
+        </div>
+        ${a.body ? `<div class="ann-item-body">${esc(a.body).replace(/\n/g, '<br>')}</div>` : ''}
+        <div class="ann-item-foot">
+          ${a.suppressed ? `<span class="badge badge-amber">${a.hide_days} 天内不再弹出</span>`
+            : `<span class="badge badge-green">${a.hide_days ? `登录时弹出 · 关闭后 ${a.hide_days} 天不显示` : '每次登录都弹出'}</span>`}
+          ${a.require_seconds ? `<span class="badge">须阅读 ${a.require_seconds}s</span>` : ''}
+        </div>
+      </div>`).join('')}</div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>关闭</button>`,
+  });
 }
