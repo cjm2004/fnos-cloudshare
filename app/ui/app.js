@@ -2776,9 +2776,11 @@ async function renderAdminPlans() {
     ${settings.plans_enabled ? '' : `<div class="notice" style="border-color:rgba(251,191,36,.3);color:var(--amber)">${icon('alert')}<div>套餐功能当前已关闭，用户看不到套餐页。请在「设置 → 套餐与支付」中开启。</div></div>`}
     <div class="grid g3 mt16">
       ${list.map((p) => `<div class="card plan-card ${p.enabled ? '' : 'disabled'}">
-        ${p.badge ? `<span class="plan-badge">${esc(p.badge)}</span>` : ''}
-        <div class="row-between"><div class="plan-title">${esc(p.name)}</div>
-          <label class="switch"><input type="checkbox" data-plan-toggle="${p.id}" ${p.enabled ? 'checked' : ''}></label></div>
+        <div class="row-between"><div class="row" style="gap:7px;align-items:center;min-width:0">
+          <div class="plan-title">${esc(p.name)}</div>
+          ${p.badge ? `<span class="plan-badge-inline">${esc(p.badge)}</span>` : ''}
+        </div>
+          <label class="switch" style="flex:none;margin-left:8px"><input type="checkbox" data-plan-toggle="${p.id}" ${p.enabled ? 'checked' : ''}></label></div>
         ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
         <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
         ${planSpecsHtml(p, true)}

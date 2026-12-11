@@ -40,7 +40,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.11.0"
+API_VERSION = "1.11.1"
 
 
 class ApiError(Exception):
