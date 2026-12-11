@@ -337,6 +337,7 @@ function setMe(me) {
     // top-level flags from /api/auth/me drive nav & gates
     plans_enabled: !!me.plans_enabled,
     voucher_count: me.voucher_count || 0,
+    pending_orders: me.pending_orders || 0,
     voucher_total_bytes: me.voucher_total_bytes || 0,
     email_login_enabled: !!me.email_login_enabled,
     legal: me.legal || null,
@@ -586,6 +587,8 @@ function navItems() {
   ];
   if (state.me && state.me.plans_enabled) {
     items.push({ route: 'plans', label: '套餐', icon: 'wallet' });
+    items.push({ route: 'orders', label: '我的订单', icon: 'list',
+                 badge: state.me.pending_orders || 0 });
   }
   if (state.me && (state.me.voucher_count || 0) > 0) {
     items.push({ route: 'grants', label: '我的券', icon: 'ticket' });
@@ -597,7 +600,8 @@ function navItems() {
       { route: 'users', label: '用户与限额', icon: 'users' },
       { route: 'invites', label: '邀请码', icon: 'ticket' },
       { route: 'admin-plans', label: '套餐管理', icon: 'wallet' },
-      { route: 'admin-orders', label: '订单', icon: 'list' },
+      { route: 'admin-orders', label: '订单审核', icon: 'list',
+        badge: state.me.pending_orders || 0 },
       { route: 'admin-grants', label: '赠送券', icon: 'ticket' },
       { route: 'admin-announcements', label: '公告', icon: 'bell' },
       { route: 'admin-payments', label: '支付设置', icon: 'creditCard' },
@@ -665,7 +669,8 @@ function renderShell() {
 }
 
 function navLink(n, current) {
-  return `<a class="nav-item ${current === n.route ? 'active' : ''}" href="#/${n.route}">${icon(n.icon)}<span>${n.label}</span></a>`;
+  const badge = n.badge ? `<span class="nav-badge">${n.badge}</span>` : '';
+  return `<a class="nav-item ${current === n.route ? 'active' : ''}" href="#/${n.route}">${icon(n.icon)}<span>${n.label}</span>${badge}</a>`;
 }
 function mobileLink(n, current) {
   return `<a href="#/${n.route}" class="${current === n.route ? 'active' : ''}">${icon(n.icon)}<span>${n.label}</span></a>`;
@@ -699,6 +704,7 @@ function router() {
   else if (route === 'admin-announcements' && isAdmin()) renderAdminAnnouncements();
   else if (route === 'admin-grants' && isAdmin()) renderAdminGrants();
   else if (route === 'grants') renderMyGrants();
+  else if (route === 'orders') renderMyOrders();
   else if (route === 'admin-payments' && isAdmin()) renderAdminPayments();
   else if (route === 'admin-email' && isAdmin()) renderAdminEmail();
   else if (route === 'admin-limits' && isAdmin()) renderAdminLimits();
@@ -816,6 +822,7 @@ async function renderDashboard() {
       </div>
     </div>
     ${state.site?.announcement ? `<div class="notice info rise" style="margin-bottom:18px">${icon('info')}<div>${esc(state.site.announcement)}</div></div>` : ''}
+    ${me.pending_orders ? `<div class="notice rise" style="margin-bottom:18px;border-color:rgba(251,191,36,.35);color:var(--amber)">${icon('alert')}<div>你有 ${me.pending_orders} 笔待支付订单。<a href="#/orders" style="text-decoration:underline">去我的订单继续支付</a></div></div>` : ''}
     ${state.me && data.plans_enabled && data.plan && data.plan.plan_id ? `<div class="mt16">${planBanner(data.plan, u)}</div>` : ''}
     <div class="hero-grid rise rise-2">
       <div class="card quota-card glow">
@@ -1347,6 +1354,7 @@ async function renderAdminOverview() {
       <a class="card admin-link" href="#/admin-grants"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>赠送券</b><small>容量券 / 高速券</small></span></a>
       <a class="card admin-link" href="#/admin-announcements"><span class="admin-link-icon" style="color:var(--blue)">${icon('bell')}</span><span><b>公告</b><small>登录弹窗 / 倒计时</small></span></a>
       <a class="card admin-link" href="#/admin-plans"><span class="admin-link-icon" style="color:var(--accent)">${icon('wallet')}</span><span><b>套餐管理</b><small>容量 / 限时 / 价格</small></span></a>
+      <a class="card admin-link" href="#/admin-orders"><span class="admin-link-icon" style="color:var(--green)">${icon('list')}</span><span><b>订单审核</b><small>${data.pending_orders ? `${data.pending_orders} 笔待确认` : '确认到账 / 开通'}</small></span></a>
       <a class="card admin-link" href="#/admin-payments"><span class="admin-link-icon" style="color:var(--green)">${icon('creditCard')}</span><span><b>支付设置</b><small>套餐开关 / 支付宝 / 微信</small></span></a>
       <a class="card admin-link" href="#/admin-email"><span class="admin-link-icon" style="color:var(--blue)">${icon('mail')}</span><span><b>邮箱登录</b><small>SMTP / 后缀白名单</small></span></a>
       <a class="card admin-link" href="#/admin-limits"><span class="admin-link-icon" style="color:var(--rose)">${icon('shield')}</span><span><b>限流</b><small>同 IP 下载 / 提交</small></span></a>
@@ -2252,6 +2260,24 @@ document.addEventListener('click', async (e) => {
     });
     return;
   }
+  const orderPay = e.target.closest('[data-order-pay]');
+  if (orderPay) {
+    try {
+      const o = await api(`/api/orders/${orderPay.dataset.orderPay}`);
+      if (o.status === 'paid') { toast('该订单已支付', 'success'); renderMyOrders(); return; }
+      openManualPay(o);
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const orderCancel = e.target.closest('[data-order-cancel]');
+  if (orderCancel) {
+    const ok = await confirmAction('取消订单', '取消后需要重新下单。');
+    if (!ok) return;
+    try { await api(`/api/orders/${orderCancel.dataset.orderCancel}/cancel`, { method: 'POST' });
+      toast('订单已取消', 'success'); await refreshMe(); renderMyOrders(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   const qrUpload = e.target.closest('[data-qr-upload]');
   if (qrUpload) {
     e.preventDefault();
@@ -3118,4 +3144,38 @@ function legalEditorCard(s) {
         <span class="tiny muted">保存后版本号会自动 +1，所有用户需要重新确认。</span>
       </div>
     </div></div>`;
+}
+
+/* ---------------- my orders ---------------- */
+async function renderMyOrders() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('我的订单');
+  let list;
+  try { list = await api('/api/orders'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  const label = { pending: '待支付', paid: '已支付', canceled: '已取消', expired: '已过期' };
+  const cls = { pending: 'badge-amber', paid: 'badge-green', canceled: 'badge', expired: 'badge-rose' };
+  const pending = list.filter((o) => o.status === 'pending');
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">ORDERS</div><h1 class="page-title">我的订单</h1>
+      <div class="page-desc">扫码付款后把订单号或截图发给管理员，管理员确认到账后套餐会自动开通。</div></div></div>
+    ${pending.length ? `<div class="notice info rise">${icon('alert')}<div>你有 ${pending.length} 笔待支付订单，点「继续支付」可以重新打开收款码。</div></div>` : ''}
+    <div class="card mt16"><div class="table-wrap"><table class="table">
+      <thead><tr><th>订单号</th><th>套餐</th><th>金额</th><th>渠道</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+      <tbody>${list.map((o) => `<tr>
+        <td class="mono tiny">${esc(o.order_no)}</td>
+        <td>${esc(o.plan_name)}</td>
+        <td class="nowrap">¥${esc(o.amount)}</td>
+        <td>${o.channel === 'manual' ? '手动/扫码' : o.channel === 'alipay' ? '支付宝' : '微信'}</td>
+        <td><span class="badge ${cls[o.status] || 'badge'}">${label[o.status] || o.status}</span></td>
+        <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
+        <td class="th-right"><div class="table-actions">
+          ${o.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-order-pay="${esc(o.order_no)}">继续支付</button>
+            <button class="btn btn-sm btn-ghost" data-order-cancel="${esc(o.order_no)}">取消</button>` : ''}
+        </div></td>
+      </tr>`).join('') || `<tr><td colspan="7">${emptyState('list', '还没有订单', '去套餐页挑一个吧。')}</td></tr>`}</tbody>
+    </table></div></div>`;
 }

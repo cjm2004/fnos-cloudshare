@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.9.8"
+API_VERSION = "1.9.9"
 
 
 class ApiError(Exception):
@@ -960,6 +960,8 @@ class App:
                 "SELECT t.*, u.username FROM tasks t LEFT JOIN users u ON u.id=t.user_id "
                 "ORDER BY t.created_at DESC LIMIT 8"
             ).fetchall()
+            pending_orders = conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE status='pending'").fetchone()[0]
             top = conn.execute(
                 "SELECT u.username, u.id, COALESCE(SUM(l.bytes),0) AS bytes "
                 "FROM usage_ledger l JOIN users u ON u.id=l.user_id "
@@ -981,6 +983,7 @@ class App:
             "series": db.daily_usage(14),
             "recent": [services.task_json(dict(r), admin=True) for r in recent],
             "top_users": [dict(r) for r in top],
+            "pending_orders": int(pending_orders or 0),
         }}
 
     @route("GET", r"/api/admin/accounts", admin=True)
@@ -1743,7 +1746,9 @@ class App:
             return {"ok": True, "data": {"enabled": False, "plans": [], "channels": [],
                                          "currency": settings.get("pay_currency", "CNY"),
                                          "plan": plans.plan_status(self.user),
-                                         "orders": plans.user_orders(self.user["id"], 5)}}
+                                         "orders": plans.user_orders(self.user["id"], 5),
+                                         "pending_orders": len([o for o in plans.user_orders(self.user["id"], 20)
+                                                                if o["status"] == "pending"])}}
         rows = plans.list_plans(enabled_only=True)
         return {"ok": True, "data": {
             "enabled": True,
@@ -1751,6 +1756,8 @@ class App:
             "channels": self._pay_channels(),
             "currency": settings.get("pay_currency", "CNY"),
             "manual_note": settings.get("pay_manual_note", ""),
+            "pending_orders": len([o for o in plans.user_orders(self.user["id"], 20)
+                                   if o["status"] == "pending"]),
             "plan": plans.plan_status(self.user),
             "usage": services.usage_summary(self.user),
             "orders": plans.user_orders(self.user["id"], 5),
@@ -1828,6 +1835,19 @@ class App:
     def list_orders(self, ctx):
         return {"ok": True, "data": plans.user_orders(self.user["id"], 20)}
 
+    @route("POST", r"/api/orders/([A-Za-z0-9]+)/cancel")
+    def cancel_order(self, ctx, order_no):
+        row = plans.get_order(order_no)
+        if not row or int(row["user_id"]) != int(self.user["id"]):
+            raise ApiError("订单不存在", 404, "not_found")
+        if row["status"] != "pending":
+            raise ApiError("该订单不能取消", 400, "bad_status")
+        with db.db() as conn:
+            conn.execute("UPDATE orders SET status='canceled' WHERE order_no=?", (order_no,))
+        db.audit("order.cancel", order_no, actor_id=self.user["id"],
+                 actor_name=self.user["username"])
+        return {"ok": True}
+
     @route("GET", r"/api/orders/([A-Za-z0-9]+)")
     def order_status(self, ctx, order_no):
         row = plans.get_order(order_no)
@@ -1835,6 +1855,15 @@ class App:
                        and self.user["role"] != "admin"):
             raise ApiError("订单不存在", 404, "not_found")
         data = plans.order_json(row)
+        if row["status"] == "pending" and row["channel"] == "manual":
+            settings = db.all_settings()
+            qrs = []
+            for kind in ("wechat", "alipay"):
+                if str(settings.get(f"pay_qr_{kind}") or ""):
+                    qrs.append({"kind": kind, "url": f"/api/pay-qr/{kind}",
+                                "label": "微信收款码" if kind == "wechat" else "支付宝收款码"})
+            data["qrs"] = qrs
+            data["message"] = payments.manual_instructions(settings.get("pay_manual_note", ""))
         if row["status"] == "paid":
             user = self._user_by_id(self.user["id"])
             data["plan"] = plans.plan_status(user or self.user)
@@ -2084,6 +2113,15 @@ class App:
         handler.wfile.write(raw)
         return STREAMED
 
+    def _pending_order_count(self, user: dict) -> int:
+        with db.db() as conn:
+            if user["role"] == "admin":
+                row = conn.execute("SELECT COUNT(*) FROM orders WHERE status='pending'").fetchone()
+            else:
+                row = conn.execute("SELECT COUNT(*) FROM orders WHERE status='pending' "
+                                   "AND user_id=?", (user["id"],)).fetchone()
+        return int(row[0] or 0)
+
     def _me_payload(self, user: dict) -> dict[str, Any]:
         settings = db.all_settings()
         usage = services.usage_summary(user)
@@ -2109,6 +2147,7 @@ class App:
             "plan": plans.plan_status(user),
             "legal": {"enabled": bool(docs["enabled"]), "version": docs["version"],
                       "accepted": bool(docs["accepted"])},
+            "pending_orders": (self._pending_order_count(user),),
             "voucher_count": len(usage.get("vouchers") or []),
             "voucher_total_bytes": int(usage.get("voucher_quota_bytes") or 0),
             "voucher_used_bytes": int(usage.get("voucher_used_bytes") or 0),
