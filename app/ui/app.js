@@ -975,11 +975,15 @@ function renderAccount() {
       <div class="card">
         <div class="card-head"><div class="section-title">${icon('key')}修改密码</div></div>
         <div class="card-body">
-          <form id="password-form" class="stack" style="gap:12px">
+          <button class="btn" data-act="password-show" id="password-show-btn">${icon('edit')}修改密码</button>
+          <form id="password-form" class="stack" style="gap:12px;display:none">
             <div class="field"><label>原密码</label><input class="input" type="password" name="old_password" autocomplete="current-password" required></div>
             <div class="field"><label>新密码</label><input class="input" type="password" name="new_password" autocomplete="new-password" minlength="6" required></div>
             <div class="field"><label>确认新密码</label><input class="input" type="password" name="confirm" autocomplete="new-password" required></div>
-            <button class="btn btn-primary" type="submit">${icon('check')}保存新密码</button>
+            <div class="row" style="gap:8px">
+              <button class="btn btn-primary" type="submit">${icon('check')}保存新密码</button>
+              <button class="btn btn-ghost" type="button" data-act="password-cancel">取消</button>
+            </div>
           </form>
         </div>
       </div>
@@ -1004,6 +1008,10 @@ function renderAccount() {
       }});
       toast('密码已更新', 'success');
       e.target.reset();
+      const form = e.target;
+      form.style.display = 'none';
+      const showBtn = $('#password-show-btn');
+      if (showBtn) showBtn.style.display = '';
     } catch (ex) { toast(ex.message, 'error'); }
     finally { btn.dataset.loading = 'false'; }
   });
@@ -2303,6 +2311,25 @@ document.addEventListener('click', async (e) => {
       body: `<div class="legal-body" style="max-height:60vh;border:1px solid var(--line);border-radius:12px;padding:12px">${esc(docs.terms.body).replace(/\n/g, '<br>')}</div>`,
       foot: `<button class="btn btn-ghost" data-modal-close>关闭</button>`,
     });
+    return;
+  }
+  const pwShow = e.target.closest('[data-act="password-show"]');
+  if (pwShow) {
+    e.preventDefault();
+    const form = $('#password-form');
+    if (form) form.style.display = '';
+    pwShow.style.display = 'none';
+    const first = form && form.querySelector('input');
+    if (first) first.focus();
+    return;
+  }
+  const pwCancel = e.target.closest('[data-act="password-cancel"]');
+  if (pwCancel) {
+    e.preventDefault();
+    const form = $('#password-form');
+    if (form) { form.style.display = 'none'; form.reset(); }
+    const showBtn = $('#password-show-btn');
+    if (showBtn) showBtn.style.display = '';
     return;
   }
   const annCenter = e.target.closest('[data-act="ann-center"]');
