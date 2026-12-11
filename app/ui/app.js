@@ -800,30 +800,18 @@ async function renderDashboard() {
     ${state.me && data.plans_enabled && data.plan && data.plan.plan_id ? `<div class="mt16">${planBanner(data.plan, u)}</div>` : ''}
     <div class="hero-grid rise rise-2">
       <div class="card quota-card glow">
-        <div class="quota-ring">
-          <svg viewBox="0 0 120 120">
-            <defs><linearGradient id="quotaGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5eead4"/><stop offset="1" stop-color="#14b8a6"/></linearGradient></defs>
-            <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
-            <circle class="ring-fg" cx="60" cy="60" r="52" stroke-dasharray="${circumference.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"></circle>
-          </svg>
-          <div class="quota-ring-label"><div class="quota-pct">${u.quota_bytes ? (u.percent > 0 && u.percent < 1 ? '&lt;1' : Math.round(u.percent)) : '∞'}<small>${u.quota_bytes ? '%' : ''}</small></div><div class="tiny muted">${u.quota_bytes ? '已用容量' : '容量不限'}</div></div>
-        </div>
-        <div class="quota-meta">
-          <div class="quota-title">${quotaCycleText(u.quota_days)}容量（转存进 NAS）${u.quota_days ? '' : '，不重置'}</div>
-          <div class="quota-numbers">${esc(u.used_text)} <span class="of">/ ${esc(u.quota_text)}</span></div>
-          <div class="quota-sub">${u.quota_bytes ? `剩余 ${esc(u.remaining_text)}${u.reserved_bytes ? ` · 进行中预留 ${fmtBytes(u.reserved_bytes)}` : ''}` : '管理员未限制你的下载总量'}</div>
-          ${(u.voucher_quota_bytes || u.plan_quota_bytes) ? `<div class="quota-sub">${[
-            u.voucher_quota_bytes ? `券 ${esc(u.voucher_quota_text)} 已用 ${fmtBytes(u.voucher_used_bytes)}` : '',
-            u.plan_quota_bytes ? `套餐 +${esc(u.plan_quota_text)} 已用 ${fmtBytes(u.plan_used_bytes)}` : '',
-            `基础 ${esc(u.base_quota_text)} 已用 ${fmtBytes(u.base_used_bytes)}`,
-          ].filter(Boolean).join(' · ')}</div>` : ''}
-          ${u.egress_quota_bytes ? `<div class="quota-sub">下载容量 ${fmtBytes(u.egress_used_bytes)} / ${esc(u.egress_quota_text)} · 剩余 ${esc(u.egress_remaining_text)}</div>
-          <div class="meter" style="margin-top:6px"><span style="width:${Math.min(100, u.egress_percent || 0)}%"></span></div>` : '<div class="quota-sub">下载容量不限（只限速）</div>'}
-          <div class="quota-chips">
-            <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
-            <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
-            <span class="badge">${icon('calendar')}${u.retention_days || me.retention_days || 7} 天缓存</span>
+        <div class="usage-wrap">
+          <div class="usage-head">
+            <div class="usage-title">${icon('chart')}流量使用</div>
+            <div class="tiny muted">${u.quota_days ? `每 ${u.quota_days} 天归零` : '不重置'}</div>
           </div>
+          ${usageBars(u)}
+          ${u.reserved_bytes ? `<div class="usage-foot">进行中的任务已预留 ${fmtBytes(u.reserved_bytes)}，完成后才计入</div>` : ''}
+        </div>
+        <div class="quota-chips">
+          <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
+          <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
+          <span class="badge">${icon('calendar')}${u.retention_days || me.retention_days || 7} 天缓存</span>
         </div>
       </div>
       <div class="stack">
@@ -935,12 +923,11 @@ function renderAccount() {
         </div>
       </div>
       <div class="card card-pad">
-        <div class="row-between"><div class="section-title">${icon('chart')}本期用量</div><span class="badge badge-accent">${quotaCycleText(me.quota_days)}</span></div>
-        <div class="quota-numbers" style="font-size:26px">${esc(u.used_text || '0 B')} <span class="of">/ ${esc(u.quota_text || '不限')}</span></div>
-        <div class="meter ${u.percent > 90 ? 'danger' : u.percent > 70 ? 'warn' : ''}" style="margin:12px 0"><span style="width:${Math.min(100, u.percent || 0)}%"></span></div>
+        <div class="row-between"><div class="section-title">${icon('chart')}流量使用</div><span class="badge badge-accent">${u.quota_days ? `每 ${u.quota_days} 天` : '不重置'}</span></div>
+        <div class="usage-wrap" style="margin-top:12px">${usageBars(u)}</div>
         <div class="kv"><span class="k">限速</span><span class="v">${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span></div>
         <div class="kv"><span class="k">并发任务</span><span class="v">${u.max_tasks || '不限'}</span></div>
-        <div class="kv"><span class="k">文件保留</span><span class="v">${me.retention_days || 7} 天</span></div>
+        <div class="kv"><span class="k">文件保留</span><span class="v">${u.retention_days || me.retention_days || 7} 天</span></div>
       </div>
     </div>
     <div class="grid g2 mt16">
@@ -2405,6 +2392,36 @@ function planExpiryText(plan) {
   if (plan.permanent) return '长期有效';
   const dt = new Date(plan.expires_at * 1000);
   return `${dt.toLocaleDateString('zh-CN')} 到期 · 剩 ${plan.days_left} 天`;
+}
+
+
+function usageBar(label, hint, used, quota, remaining, percent, extra) {
+  const unlimited = !quota;
+  const pct = unlimited ? 0 : Math.min(100, Number(percent || 0));
+  const cls = unlimited ? '' : (pct > 90 ? 'danger' : pct > 70 ? 'warn' : '');
+  const head = unlimited ? '不限' : `${fmtBytes(used)} / ${fmtBytes(quota)}`;
+  const foot = unlimited
+    ? '管理员未限制'
+    : `剩余 ${fmtBytes(remaining)} · 已用 ${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%${extra ? ` · ${extra}` : ''}`;
+  return `<div class="usage-row">
+    <div class="usage-row-head">
+      <span class="usage-name">${label} <em>${hint}</em></span>
+      <span class="usage-num">${head}</span>
+    </div>
+    <div class="meter ${cls}"><span style="width:${unlimited ? 0 : pct}%"></span></div>
+    <div class="usage-foot">${unlimited && !extra ? foot : foot}${unlimited && extra ? ` · ${extra}` : ''}</div>
+  </div>`;
+}
+
+function usageBars(u) {
+  const src = [
+    u.voucher_quota_bytes ? `券 ${fmtBytes(u.voucher_quota_bytes)}` : '',
+    u.plan_quota_bytes ? `套餐 ${fmtBytes(u.plan_quota_bytes)}` : '',
+  ].filter(Boolean).join(' + ');
+  const extra = src ? `含 ${src}` : '';
+  return usageBar('转存流量', '网盘 → NAS', u.used_bytes, u.quota_bytes, u.remaining_bytes, u.percent, extra)
+    + usageBar('下载流量', 'NAS → 你的设备', u.egress_used_bytes || 0, u.egress_quota_bytes,
+               u.egress_remaining_bytes, u.egress_percent, '');
 }
 
 function planBanner(plan, usage) {

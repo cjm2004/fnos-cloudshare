@@ -936,3 +936,24 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .legal-body { min-height: 0; }
   .legal-foot { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
 }
+
+/* two usage bars (转存 / 下载) */
+.quota-card { flex-direction: column; align-items: stretch; gap: 14px; }
+.usage-wrap { display: flex; flex-direction: column; gap: 16px; }
+.usage-head { display: flex; align-items: center; justify-content: space-between; }
+.usage-title { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 680; }
+.usage-title svg { width: 15px; height: 15px; color: var(--accent); }
+.usage-row { display: flex; flex-direction: column; gap: 7px; }
+.usage-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.usage-name { font-size: 13px; font-weight: 600; }
+.usage-name em { font-style: normal; font-size: 11px; color: var(--muted); margin-left: 6px; }
+.usage-num { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.usage-foot { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.usage-row .meter { height: 7px; border-radius: 999px; background: rgba(148,163,184,.14); overflow: hidden; }
+.usage-row .meter > span { display: block; height: 100%; border-radius: 999px;
+  background: linear-gradient(90deg, #5eead4, #14b8a6); transition: width .7s cubic-bezier(.16,1,.3,1); }
+.usage-row .meter.warn > span { background: linear-gradient(90deg, #fcd34d, #f59e0b); }
+.usage-row .meter.danger > span { background: linear-gradient(90deg, #fca5a5, #ef4444); }
+@media (max-width: 860px) {
+  .usage-name em { display: block; margin: 2px 0 0; }
+}
