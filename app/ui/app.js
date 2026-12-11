@@ -2445,23 +2445,33 @@ function planBanner(plan, usage) {
   </div>`;
 }
 
-function planFeatureList(p) {
-  const items = [];
+function planSpecs(p) {
+  const cycle = p.quota_days
+    ? (p.quota_days === 1 ? '天' : `${p.quota_days} 天`)
+    : '';
+  const rows = [];
   if (p.quota_bytes) {
-    const cycle = p.quota_days ? `/${p.quota_days} 天` : '/周期';
-    items.push(`额外容量 ${p.quota_label}${cycle}（叠加在原基础上）`);
-  }
-  else items.push('容量不限');
-  if (p.egress_bytes) items.push(`下载容量 +${fmtBytes(p.egress_bytes)}`);
-  items.push(p.speed_kbps ? `限速提升到 ${p.speed_label}（取更快）` : '不限速');
-  items.push(p.max_tasks ? `最多 ${p.max_tasks} 个并发任务` : '并发不限');
-  items.push(`缓存保留 ${p.retention_days} 天`);
-  if (p.allowed_providers && p.allowed_providers.length) {
-    items.push('可用网盘：' + p.allowed_providers.map(providerShort).join(' / '));
+    rows.push(['转存', cycle ? `${p.quota_label} / ${cycle}` : p.quota_label]);
   } else {
-    items.push('可用网盘：全部');
+    rows.push(['转存', '不限']);
   }
-  return items.concat(p.features || []);
+  rows.push(['下载', p.egress_bytes ? fmtBytes(p.egress_bytes) : '不限']);
+  rows.push(['限速', p.speed_kbps ? p.speed_label : '不限速']);
+  rows.push(['并发', p.max_tasks ? `${p.max_tasks} 个` : '不限']);
+  rows.push(['保留', `${p.retention_days || 7} 天`]);
+  rows.push(['网盘', (p.allowed_providers && p.allowed_providers.length)
+    ? p.allowed_providers.map(providerShort).join(' / ') : '全部']);
+  return rows;
+}
+
+function planSpecsHtml(p, compact) {
+  const rows = planSpecs(p);
+  const owner = p.allowed_providers && p.allowed_providers.length && !compact;
+  return `<div class="plan-spec">${rows.map(([k, v]) => `<div class="spec-row"><span class="spec-k">${k}</span><span class="spec-v">${esc(v)}</span></div>`).join('')}</div>`;
+}
+
+function planFeatureList(p) {
+  return (p.features || []).slice(0, 8);
 }
 
 async function renderPlans() {
@@ -2490,7 +2500,9 @@ async function renderPlans() {
         <div class="plan-title">${esc(p.name)}</div>
         ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
         <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
-        <ul class="plan-features">${planFeatureList(p).map((f) => `<li>${icon('check')}<span>${esc(f)}</span></li>`).join('')}</ul>
+        ${planSpecsHtml(p)}
+        ${(p.features || []).length ? `<ul class="plan-features">${planFeatureList(p).map((f) => `<li>${icon('check')}<span>${esc(f)}</span></li>`).join('')}</ul>` : ''}
+        <div class="plan-note">额度叠加在原有限额之上，不会覆盖</div>
         <button class="btn btn-primary" data-buy-plan="${p.id}">${icon('wallet')}立即购买</button>
       </div>`).join('') || `<div class="card card-pad">${emptyState('wallet', '暂无在售套餐', '请联系管理员。')}</div>`}
     </div>
@@ -2612,7 +2624,7 @@ async function renderAdminPlans() {
           <label class="switch"><input type="checkbox" data-plan-toggle="${p.id}" ${p.enabled ? 'checked' : ''}></label></div>
         ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
         <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
-        <ul class="plan-features">${planFeatureList(p).slice(0, 6).map((f) => `<li>${icon('check')}<span>${esc(f)}</span></li>`).join('')}</ul>
+        ${planSpecsHtml(p, true)}
         <div class="row" style="gap:8px">
           <button class="btn btn-sm" data-plan-edit="${p.id}">${icon('edit')}编辑</button>
           <button class="btn btn-sm btn-danger" data-plan-delete="${p.id}" style="margin-left:auto">${icon('trash')}</button>
