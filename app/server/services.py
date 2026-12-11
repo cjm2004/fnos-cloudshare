@@ -112,6 +112,65 @@ def plan_active(user: dict) -> bool:
     return bool(user.get("plan_id")) and (expires == 0 or expires > int(time.time()))
 
 
+def egress_state(user: dict, plan_row: dict | None) -> dict[str, Any]:
+    """Egress (NAS→user) buckets: 套餐 first, then 个人基础."""
+    now = int(time.time())
+    base_q = int(user.get("egress_bytes") or 0)
+    plan_q = int((plan_row or {}).get("egress_bytes") or 0)
+    active = plan_active(user)
+    if not active:
+        plan_q = 0
+    plan_days = 0
+    if plan_q:
+        try:
+            plan_days = int((plan_row or {}).get("egress_days") or 0)
+        except (TypeError, ValueError):
+            plan_days = 0
+    # window for the plan bucket
+    if plan_q and plan_days > 0:
+        start = int(user.get("plan_egress_start") or 0) or now
+        span = plan_days * 86400
+        if now - start >= span:
+            start += ((now - start) // span) * span
+            try:
+                with db.db() as conn:
+                    conn.execute("UPDATE users SET plan_egress_start=? WHERE id=?",
+                                 (start, user["id"]))
+            except Exception:
+                pass
+    elif plan_q:
+        start = db.quota_cycle_start(user)
+    else:
+        start = 0
+
+    def total_since(ts: int) -> int:
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(bytes),0) FROM download_logs "
+                "WHERE user_id=? AND created_at>=?", (user["id"], ts)).fetchone()
+        return int(row[0] or 0)
+
+    cycle_start = db.quota_cycle_start(user)
+    in_cycle = total_since(cycle_start)
+    plan_used = 0
+    plan_remaining = 0
+    if plan_q:
+        plan_used = min(total_since(start), plan_q)
+        plan_remaining = max(0, plan_q - plan_used)
+    base_used = max(0, in_cycle - min(plan_used, in_cycle))
+    base_remaining = max(0, base_q - base_used) if base_q else 0
+    quota = 0 if base_q == 0 else base_q + plan_q
+    remaining = 0 if base_q == 0 else plan_remaining + base_remaining
+    used = plan_used + base_used
+    percent = min(100.0, round(used * 100.0 / quota, 2)) if quota > 0 else 0.0
+    return {
+        "quota": quota, "used": used, "remaining": remaining, "percent": percent,
+        "base_quota": base_q, "base_used": base_used, "base_remaining": base_remaining,
+        "plan_quota": plan_q, "plan_used": plan_used, "plan_remaining": plan_remaining,
+        "plan_days": plan_days, "window_start": start,
+    }
+
+
 def effective_limits(user: dict) -> dict[str, Any]:
     """Combine base limits, plan grant and active vouchers.
 
@@ -152,10 +211,11 @@ def effective_limits(user: dict) -> dict[str, Any]:
     else:
         quota = voucher_total + plan_quota + base_quota
         remaining = voucher_remaining + plan_remaining + base_remaining
-    if base_egress == 0:
-        egress_quota = 0
-    else:
-        egress_quota = base_egress + (p_egress if active else 0)
+    eg = egress_state(user, plan_row)
+    egress_quota = eg["quota"]
+    egress_remaining = eg["remaining"]
+    egress_used = eg["used"]
+    p_egress = eg["plan_quota"]
     # speed: unlimited wins, otherwise the fastest available source
     speeds = [x for x in (base_speed, p_speed) if x > 0]
     voucher_speeds = [v["speed_kbps"] for v in vouchers
@@ -179,6 +239,11 @@ def effective_limits(user: dict) -> dict[str, Any]:
         "plan_quota_days": int(st["plan"]["cycle_days"] or 0),
         "plan_window_start": int(st["plan"]["window_start"] or 0),
         "egress_quota_bytes": egress_quota,
+        "egress_used_bytes": egress_used,
+        "egress_remaining_bytes": egress_remaining,
+        "egress_plan_days": eg["plan_days"],
+        "egress_base_used_bytes": eg["base_used"],
+        "egress_plan_used_bytes": eg["plan_used"],
         "base_egress_bytes": base_egress,
         "plan_egress_bytes": p_egress if active else 0,
         "voucher_quota_bytes": voucher_total,
@@ -213,8 +278,8 @@ def usage_summary(user: dict) -> dict[str, Any]:
     plan_used = int(limits["plan_used_bytes"] or 0)
     voucher_used = int(limits["voucher_used_bytes"] or 0)
     egress_quota = int(limits["egress_quota_bytes"] or 0)
-    egress_used = db.egress_bytes_cycle(user) if egress_quota else 0
-    egress_remaining = max(0, egress_quota - egress_used) if egress_quota else 0
+    egress_used = int(limits["egress_used_bytes"] or 0)
+    egress_remaining = int(limits["egress_remaining_bytes"] or 0)
     egress_percent = (min(100.0, round(egress_used * 100.0 / egress_quota, 2))
                       if egress_quota > 0 else 0.0)
     remaining = int(limits["remaining_bytes"] or 0) if quota > 0 else 0
@@ -266,6 +331,10 @@ def usage_summary(user: dict) -> dict[str, Any]:
         "egress_quota_text": human_size(egress_quota) if egress_quota else "不限",
         "egress_used_text": human_size(egress_used),
         "egress_remaining_text": human_size(egress_remaining) if egress_quota else "不限",
+        "egress_plan_days": int(limits["egress_plan_days"] or 0),
+        "egress_plan_quota_bytes": int(limits["plan_egress_bytes"] or 0),
+        "egress_plan_used_bytes": int(limits["egress_plan_used_bytes"] or 0),
+        "egress_base_used_bytes": int(limits["egress_base_used_bytes"] or 0),
         "base_egress_bytes": int(limits["base_egress_bytes"] or 0),
         "plan_egress_bytes": int(limits["plan_egress_bytes"] or 0),
     }

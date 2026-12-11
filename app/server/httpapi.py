@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.9.5"
+API_VERSION = "1.9.6"
 
 
 class ApiError(Exception):
@@ -1963,6 +1963,7 @@ class App:
             "quota_bytes": max(0, parse_bytes(body.get("quota_bytes"))),
             "quota_days": clamp_int(body.get("quota_days"), 0, 3650, 0),
             "egress_bytes": max(0, parse_bytes(body.get("egress_bytes"))),
+            "egress_days": clamp_int(body.get("egress_days"), 0, 3650, 0),
             "speed_kbps": max(0, clamp_int(body.get("speed_kbps"), 0, 10 ** 7, 0)),
             "max_tasks": clamp_int(body.get("max_tasks"), 0, 100, 0),
             "retention_days": clamp_int(body.get("retention_days"), 1, 3650, 7),
@@ -1980,12 +1981,12 @@ class App:
         with db.db() as conn:
             cur = conn.execute(
                 "INSERT INTO plans(name,subtitle,price_cents,duration_days,quota_bytes,"
-                "quota_days,egress_bytes,speed_kbps,max_tasks,retention_days,allowed_providers,"
-                "features,badge,enabled,sort,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "quota_days,egress_bytes,egress_days,speed_kbps,max_tasks,retention_days,"
+                "allowed_providers,features,badge,enabled,sort,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (values["name"], values["subtitle"], values["price_cents"],
                  values["duration_days"], values["quota_bytes"], values["quota_days"],
-                 values["egress_bytes"], values["speed_kbps"],
+                 values["egress_bytes"], values["egress_days"], values["speed_kbps"],
                  values["max_tasks"], values["retention_days"],
                  json.dumps(values["allowed_providers"], ensure_ascii=False),
                  json.dumps(values["features"], ensure_ascii=False), values["badge"],
@@ -2012,6 +2013,7 @@ class App:
                 "quota_bytes": values["quota_bytes"],
                 "quota_days": values["quota_days"],
                 "egress_bytes": values["egress_bytes"],
+                "egress_days": values["egress_days"],
                 "speed_kbps": values["speed_kbps"],
                 "max_tasks": values["max_tasks"],
                 "retention_days": values["retention_days"],
@@ -2287,9 +2289,10 @@ class App:
         quota = int(limits["egress_quota_bytes"] or 0)
         if quota <= 0:
             return
-        used = db.egress_bytes_cycle(self.user)
-        if used >= quota or (need > 0 and used + need > quota):
-            remain = max(0, quota - used)
+        used = int(limits["egress_used_bytes"] or 0)
+        remaining = int(limits["egress_remaining_bytes"] or 0)
+        if remaining <= 0 or (need > 0 and need > remaining):
+            remain = remaining
             raise ApiError(
                 f"下载容量已用完：本文件 {human_size(need)}，剩余 {human_size(remain)}。"
                 "请联系管理员或等待周期重置。", 403, "egress_exhausted")

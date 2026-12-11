@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS users (
     plan_previous TEXT NOT NULL DEFAULT '{}',
     plan_quota_bytes INTEGER NOT NULL DEFAULT 0,
     plan_cycle_start INTEGER NOT NULL DEFAULT 0,
+    plan_egress_start INTEGER NOT NULL DEFAULT 0,
     email TEXT NOT NULL DEFAULT ''
 );
 
@@ -237,6 +238,7 @@ CREATE TABLE IF NOT EXISTS plans (
     quota_bytes INTEGER NOT NULL DEFAULT 0,
     quota_days INTEGER NOT NULL DEFAULT 0,
     egress_bytes INTEGER NOT NULL DEFAULT 0,
+    egress_days INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     max_tasks INTEGER NOT NULL DEFAULT 0,
     retention_days INTEGER NOT NULL DEFAULT 7,
@@ -396,6 +398,7 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("quota_anchor_at", "INTEGER NOT NULL DEFAULT 0"),
             ("egress_bytes", "INTEGER NOT NULL DEFAULT 0"),
             ("plan_cycle_start", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_egress_start", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in user_cols:
@@ -405,6 +408,8 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             conn.execute("ALTER TABLE plans ADD COLUMN egress_bytes INTEGER NOT NULL DEFAULT 0")
         if "quota_days" not in plan_cols:
             conn.execute("ALTER TABLE plans ADD COLUMN quota_days INTEGER NOT NULL DEFAULT 0")
+        if "egress_days" not in plan_cols:
+            conn.execute("ALTER TABLE plans ADD COLUMN egress_days INTEGER NOT NULL DEFAULT 0")
         grant_cols = {r["name"] for r in conn.execute("PRAGMA table_info(grants)")}
         if "bytes_used" not in grant_cols:
             conn.execute("ALTER TABLE grants ADD COLUMN bytes_used INTEGER NOT NULL DEFAULT 0")

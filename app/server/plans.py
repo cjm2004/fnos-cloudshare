@@ -31,6 +31,7 @@ def plan_json(row, admin: bool = False) -> dict[str, Any]:
         "quota_bytes": int(row["quota_bytes"] or 0),
         "quota_days": int(row["quota_days"] or 0),
         "egress_bytes": int(row["egress_bytes"] or 0),
+        "egress_days": int(row["egress_days"] or 0),
         "quota_label": services.human_size(row["quota_bytes"]) if row["quota_bytes"] else "不限",
         "speed_kbps": int(row["speed_kbps"] or 0),
         "speed_label": f"{row['speed_kbps']} KB/s" if row["speed_kbps"] else "不限速",
@@ -122,8 +123,8 @@ def apply_plan(user_id: int, plan: dict, order_no: str = "") -> dict[str, Any]:
         started = int(user.get("plan_started_at") or now) if active else now
         conn.execute(
             "UPDATE users SET plan_id=?, plan_name=?, plan_started_at=?, plan_expires_at=?,"
-            " plan_quota_bytes=?, plan_cycle_start=? WHERE id=?",
-            (int(plan["id"]), plan["name"], started, expires, grant, now, user_id))
+            " plan_quota_bytes=?, plan_cycle_start=?, plan_egress_start=? WHERE id=?",
+            (int(plan["id"]), plan["name"], started, expires, grant, now, now, user_id))
         conn.execute(
             "INSERT INTO user_plans(user_id,plan_id,order_no,plan_name,started_at,"
             "expires_at,snapshot,status) VALUES (?,?,?,?,?,?,?,'active')",
@@ -149,7 +150,8 @@ def expire_if_needed(user: dict) -> bool:
     with db.db() as conn:
         conn.execute(
             "UPDATE users SET plan_id=0, plan_name='', plan_started_at=0, plan_expires_at=0,"
-            " plan_quota_bytes=0, plan_cycle_start=0, plan_previous='{}' WHERE id=?", (user["id"],))
+            " plan_quota_bytes=0, plan_cycle_start=0, plan_egress_start=0,"
+            " plan_previous='{}' WHERE id=?", (user["id"],))
         conn.execute("UPDATE user_plans SET status='expired' WHERE user_id=? AND status='active'",
                      (user["id"],))
     db.audit("plan.expire", f"uid {user['id']} {user.get('plan_name') or ''}",
