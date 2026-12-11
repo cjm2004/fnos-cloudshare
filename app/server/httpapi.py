@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.9.9"
+API_VERSION = "1.10.0"
 
 
 class ApiError(Exception):
@@ -2113,19 +2113,23 @@ class App:
         handler.wfile.write(raw)
         return STREAMED
 
-    def _pending_order_count(self, user: dict) -> int:
+    def _pending_order_count(self, user: dict) -> tuple[int, int]:
+        """(自己待支付的在线订单, 全站待审核订单[仅管理员])."""
         with db.db() as conn:
+            own = conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE status='pending' AND user_id=? "
+                "AND channel IN ('alipay','wxpay')", (user["id"],)).fetchone()
+            review = 0
             if user["role"] == "admin":
-                row = conn.execute("SELECT COUNT(*) FROM orders WHERE status='pending'").fetchone()
-            else:
-                row = conn.execute("SELECT COUNT(*) FROM orders WHERE status='pending' "
-                                   "AND user_id=?", (user["id"],)).fetchone()
-        return int(row[0] or 0)
+                review = conn.execute(
+                    "SELECT COUNT(*) FROM orders WHERE status='pending'").fetchone()[0]
+        return int(own[0] or 0), int(review or 0)
 
     def _me_payload(self, user: dict) -> dict[str, Any]:
         settings = db.all_settings()
         usage = services.usage_summary(user)
         docs = legal.status(user, settings)
+        pending_own, pending_review = self._pending_order_count(user)
         return {
             "user": services.public_user(user),
             "usage": usage,
@@ -2147,7 +2151,8 @@ class App:
             "plan": plans.plan_status(user),
             "legal": {"enabled": bool(docs["enabled"]), "version": docs["version"],
                       "accepted": bool(docs["accepted"])},
-            "pending_orders": (self._pending_order_count(user),),
+            "pending_orders": pending_own,
+            "pending_orders_review": pending_review,
             "voucher_count": len(usage.get("vouchers") or []),
             "voucher_total_bytes": int(usage.get("voucher_quota_bytes") or 0),
             "voucher_used_bytes": int(usage.get("voucher_used_bytes") or 0),

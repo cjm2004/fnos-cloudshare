@@ -338,6 +338,7 @@ function setMe(me) {
     plans_enabled: !!me.plans_enabled,
     voucher_count: me.voucher_count || 0,
     pending_orders: me.pending_orders || 0,
+    pending_orders_review: me.pending_orders_review || 0,
     voucher_total_bytes: me.voucher_total_bytes || 0,
     email_login_enabled: !!me.email_login_enabled,
     legal: me.legal || null,
@@ -601,7 +602,7 @@ function navItems() {
       { route: 'invites', label: '邀请码', icon: 'ticket' },
       { route: 'admin-plans', label: '套餐管理', icon: 'wallet' },
       { route: 'admin-orders', label: '订单审核', icon: 'list',
-        badge: state.me.pending_orders || 0 },
+        badge: state.me.pending_orders_review || 0 },
       { route: 'admin-grants', label: '赠送券', icon: 'ticket' },
       { route: 'admin-announcements', label: '公告', icon: 'bell' },
       { route: 'admin-payments', label: '支付设置', icon: 'creditCard' },
@@ -822,7 +823,7 @@ async function renderDashboard() {
       </div>
     </div>
     ${state.site?.announcement ? `<div class="notice info rise" style="margin-bottom:18px">${icon('info')}<div>${esc(state.site.announcement)}</div></div>` : ''}
-    ${me.pending_orders ? `<div class="notice rise" style="margin-bottom:18px;border-color:rgba(251,191,36,.35);color:var(--amber)">${icon('alert')}<div>你有 ${me.pending_orders} 笔待支付订单。<a href="#/orders" style="text-decoration:underline">去我的订单继续支付</a></div></div>` : ''}
+    ${(me.pending_orders && me.role !== 'admin') ? `<div class="notice rise" style="margin-bottom:18px;border-color:rgba(251,191,36,.35);color:var(--amber)">${icon('alert')}<div>你有 ${me.pending_orders} 笔待支付订单。<a href="#/orders" style="text-decoration:underline">去我的订单继续支付</a></div></div>` : ''}
     ${state.me && data.plans_enabled && data.plan && data.plan.plan_id ? `<div class="mt16">${planBanner(data.plan, u)}</div>` : ''}
     <div class="hero-grid rise rise-2">
       <div class="card quota-card glow">
@@ -2814,8 +2815,8 @@ async function renderAdminOrders() {
         <td>${esc(o.username || '-')}</td>
         <td>${esc(o.plan_name)}</td>
         <td class="mono">¥${esc(o.amount)}</td>
-        <td>${esc({ wxpay: '微信', alipay: '支付宝', manual: '手动' }[o.channel] || o.channel)}</td>
-        <td><span class="badge ${o.status === 'paid' ? 'badge-green' : o.status === 'closed' ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : o.status === 'closed' ? '已关闭' : '待支付'}</span></td>
+        <td>${esc({ wxpay: '微信', alipay: '支付宝', manual: '手动/扫码' }[o.channel] || o.channel)}</td>
+        <td><span class="badge ${o.status === 'paid' ? 'badge-green' : (o.status === 'closed' || o.status === 'canceled') ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : (o.status === 'closed' || o.status === 'canceled') ? '已关闭' : (o.channel === 'manual' ? '待确认' : '待支付')}</span></td>
         <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
         <td class="th-right"><div class="table-actions">
           ${o.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-order-paid="${esc(o.order_no)}">确认到账</button>
@@ -3156,13 +3157,20 @@ async function renderMyOrders() {
     $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
   }
   if (seq !== state.renderSeq) return;
-  const label = { pending: '待支付', paid: '已支付', canceled: '已取消', expired: '已过期' };
-  const cls = { pending: 'badge-amber', paid: 'badge-green', canceled: 'badge', expired: 'badge-rose' };
+  const online = new Set(['alipay', 'wxpay']);
+  const statusOf = (o) => {
+    if (o.status === 'pending') return online.has(o.channel) ? '待支付' : '等待确认';
+    return { paid: '已支付', canceled: '已取消', expired: '已过期' }[o.status] || o.status;
+  };
+  const clsOf = (o) => {
+    if (o.status === 'pending') return online.has(o.channel) ? 'badge-amber' : 'badge';
+    return { paid: 'badge-green', canceled: 'badge', expired: 'badge-rose' }[o.status] || 'badge';
+  };
   const pending = list.filter((o) => o.status === 'pending');
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">ORDERS</div><h1 class="page-title">我的订单</h1>
       <div class="page-desc">扫码付款后把订单号或截图发给管理员，管理员确认到账后套餐会自动开通。</div></div></div>
-    ${pending.length ? `<div class="notice info rise">${icon('alert')}<div>你有 ${pending.length} 笔待支付订单，点「继续支付」可以重新打开收款码。</div></div>` : ''}
+    ${pending.length ? `<div class="notice info rise">${icon('info')}<div>你有 ${pending.length} 笔等待管理员确认的订单。已经扫码付款的，把订单号或截图发给管理员即可；还没付的点「查看收款码」重新扫码。</div></div>` : ''}
     <div class="card mt16"><div class="table-wrap"><table class="table">
       <thead><tr><th>订单号</th><th>套餐</th><th>金额</th><th>渠道</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
       <tbody>${list.map((o) => `<tr>
@@ -3170,10 +3178,10 @@ async function renderMyOrders() {
         <td>${esc(o.plan_name)}</td>
         <td class="nowrap">¥${esc(o.amount)}</td>
         <td>${o.channel === 'manual' ? '手动/扫码' : o.channel === 'alipay' ? '支付宝' : '微信'}</td>
-        <td><span class="badge ${cls[o.status] || 'badge'}">${label[o.status] || o.status}</span></td>
+        <td><span class="badge ${clsOf(o)}">${statusOf(o)}</span></td>
         <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
         <td class="th-right"><div class="table-actions">
-          ${o.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-order-pay="${esc(o.order_no)}">继续支付</button>
+          ${o.status === 'pending' ? `<button class="btn btn-sm ${online.has(o.channel) ? 'btn-primary' : ''}" data-order-pay="${esc(o.order_no)}">${online.has(o.channel) ? '继续支付' : '查看收款码'}</button>
             <button class="btn btn-sm btn-ghost" data-order-cancel="${esc(o.order_no)}">取消</button>` : ''}
         </div></td>
       </tr>`).join('') || `<tr><td colspan="7">${emptyState('list', '还没有订单', '去套餐页挑一个吧。')}</td></tr>`}</tbody>

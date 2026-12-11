@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.9.9
+version               = 1.10.0
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.9.9：新增「我的订单」页面与「订单审核」入口（带待确认数量角标）；用户可继续支付/取消待支付订单，首页提示待支付。
+changelog             = 1.10.0：修复管理员首页误报自己的待支付订单；扫码/手动订单在用户端显示「等待确认」而不是「待支付」，不再提示未付款。
