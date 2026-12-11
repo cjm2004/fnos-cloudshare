@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.9.3"
+API_VERSION = "1.9.5"
 
 
 class ApiError(Exception):
@@ -950,7 +950,8 @@ class App:
     @route("GET", r"/api/admin/overview", admin=True)
     def admin_overview(self, ctx):
         with db.db() as conn:
-            users = conn.execute("SELECT COUNT(*) AS n, SUM(enabled) AS e FROM users").fetchone()
+            users = conn.execute(
+                "SELECT COUNT(*) AS n, SUM(enabled) AS e FROM users WHERE deleted=0").fetchone()
             task_rows = conn.execute(
                 "SELECT status, COUNT(*) AS n, COALESCE(SUM(total_bytes),0) AS b "
                 "FROM tasks GROUP BY status"
@@ -1210,7 +1211,8 @@ class App:
     @route("GET", r"/api/admin/users", admin=True)
     def admin_users(self, ctx):
         with db.db() as conn:
-            rows = conn.execute("SELECT * FROM users ORDER BY id").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM users WHERE deleted=0 ORDER BY id").fetchall()
         out = []
         for row in rows:
             user = dict(row)
@@ -1303,12 +1305,17 @@ class App:
         with db.db() as conn:
             count = conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id=?", (user["id"],)).fetchone()[0]
             if count:
-                conn.execute("UPDATE users SET enabled=0 WHERE id=?", (user["id"],))
+                # Keep the row so历史任务 still resolve, but free the username
+                # for re-registration and hide it from the user list.
+                freed = f"{user['username']}（已删除{user['id']}）"
+                conn.execute(
+                    "UPDATE users SET enabled=0, deleted=1, username=?, plan_id=0,"
+                    " plan_name='', plan_expires_at=0 WHERE id=?", (freed, user["id"]))
                 conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
-                db.audit("user.disable", user["username"], actor_id=self.user["id"],
-                         actor_name=self.user["username"])
-                return {"ok": True, "data": {"disabled": True,
-                                             "message": "该用户存在历史任务，已改为禁用"}}
+                db.audit("user.delete", f"{user['username']} -> {freed}",
+                         actor_id=self.user["id"], actor_name=self.user["username"])
+                return {"ok": True, "data": {"deleted": True, "renamed": freed,
+                                             "message": "账号已删除；因存在历史任务，记录保留为「已删除」状态，用户名已释放"}}
             conn.execute("DELETE FROM users WHERE id=?", (user["id"],))
         db.audit("user.delete", user["username"], actor_id=self.user["id"],
                  actor_name=self.user["username"])

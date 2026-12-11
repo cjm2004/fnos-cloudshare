@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS users (
     quota_days INTEGER NOT NULL DEFAULT 30,
     quota_anchor_at INTEGER NOT NULL DEFAULT 0,
     egress_bytes INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     max_tasks INTEGER NOT NULL DEFAULT 2,
     retention_days INTEGER NOT NULL DEFAULT 7,
@@ -395,6 +396,7 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("quota_anchor_at", "INTEGER NOT NULL DEFAULT 0"),
             ("egress_bytes", "INTEGER NOT NULL DEFAULT 0"),
             ("plan_cycle_start", "INTEGER NOT NULL DEFAULT 0"),
+            ("deleted", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in user_cols:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")

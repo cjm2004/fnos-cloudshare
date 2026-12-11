@@ -330,9 +330,25 @@ async function boot() {
 }
 
 function setMe(me) {
-  state.me = { ...(me.user || {}), providers: me.providers || [], webdav_accounts: me.webdav_accounts || [] };
+  state.me = {
+    ...(me.user || {}),
+    providers: me.providers || [],
+    webdav_accounts: me.webdav_accounts || [],
+    // top-level flags from /api/auth/me drive nav & gates
+    plans_enabled: !!me.plans_enabled,
+    voucher_count: me.voucher_count || 0,
+    voucher_total_bytes: me.voucher_total_bytes || 0,
+    email_login_enabled: !!me.email_login_enabled,
+    legal: me.legal || null,
+    email: me.email || "",
+  };
   state.usage = me.usage;
-  state.site = { ...(state.site || {}), site_name: me.site_name, announcement: me.announcement };
+  state.site = {
+    ...(state.site || {}),
+    site_name: me.site_name,
+    announcement: me.announcement,
+    plans_enabled: !!me.plans_enabled,
+  };
 }
 
 async function refreshMe() {
@@ -635,10 +651,13 @@ function renderShell() {
       <div class="content" id="view"></div>
     </div>
     <nav class="mobile-nav">
-      ${mobileLink(userNav[0], current)}
-      ${mobileLink(userNav[1], current)}
+      ${mobileLink({ route: 'dashboard', label: '概览', icon: 'home' }, current)}
+      ${mobileLink({ route: 'files', label: '文件', icon: 'folder' }, current)}
       <button class="mnav-add" data-act="open-submit" aria-label="提交链接">${icon('plus')}</button>
-      ${me.role === 'admin' ? mobileLink({ route: 'admin', label: '管理', icon: 'shield' }, current) : mobileLink(userNav[2], current)}
+      ${me.plans_enabled ? mobileLink({ route: 'plans', label: '套餐', icon: 'wallet' }, current) : ''}
+      ${me.role === 'admin'
+        ? mobileLink({ route: 'admin', label: '管理', icon: 'shield' }, current)
+        : mobileLink({ route: 'account', label: '我的', icon: 'user' }, current)}
       ${me.role === 'admin' ? mobileLink({ route: 'account', label: '我的', icon: 'user' }, current) : ''}
     </nav>`;
   applyTheme(state.theme);
@@ -813,6 +832,9 @@ async function renderDashboard() {
           <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
           <span class="badge">${icon('calendar')}${u.retention_days || me.retention_days || 7} 天缓存</span>
         </div>
+        ${me.plans_enabled ? `<div class="row" style="gap:8px;margin-top:2px">
+          <a class="btn btn-sm" href="#/plans">${icon('wallet')}${data.plan && data.plan.plan_id ? '查看 / 续费套餐' : '购买套餐'}</a>
+        </div>` : ''}
       </div>
       <div class="stack">
         <div class="card quick-submit">
