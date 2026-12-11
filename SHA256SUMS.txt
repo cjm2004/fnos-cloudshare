@@ -1,17 +1,17 @@
-# 云盘共享 1.9.7 · 文件校验（sha256）
-# 生成时间：2026-12-11 12:44:59
+# 云盘共享 1.9.8 · 文件校验（sha256）
+# 生成时间：2026-12-11 13:05:53
 
 ce679e78b99cc17cba8255e085a58ba1d90fadc38e681785482d968ada620c0d  ./.gitignore
 c24dd18a6f151cf4e483bbe852c5c82f72aaff6f38ede9d66c6d59bc65adedfe  ./CHANGELOG.md
 6fb9a95d64c56024207f240a6ed14896da32a466646837c7749603ab8b8d94a6  ./ICON.PNG
 d8d6600bd0bfc3f6bf161f0dd3c72dff49b76a5549435cd65c3917457c3797eb  ./ICON_256.PNG
-236b68e29a4520077783548357250c164656162ec33e0760ff9dbaaad4618eff  ./README.md
-1c09cb595565fb9deb98ce50c8c414ad7b3eeb27356873f6ae0a5e6a0541044e  ./VERSION
+15a3e9385002ee3561be41102d8cfaa89f31ddbb335ead1f775f5bc30310f1ed  ./README.md
+c26a46257161da86b9bf36413d034e521588fb65044bc4dfbf5e17e136e499d9  ./VERSION
 42d348c48a77c52c956ba06106075318ac95f139ebab58549d811a5a2381fba5  ./app/server/charges.py
 fe8a0eaa0b8d71a7d1cafda9140a1f607f1a67a5d5e0c3ef11d398d426f124af  ./app/server/config.py
 ec420754d01483431b6c6bb5d700d240fa49b00a5c40c410d814b78df92c44b7  ./app/server/db.py
 4a4640384c9723c7cdf2ea5a7343ea60e99fbff8f34f80823d6db16b4695e2cb  ./app/server/grants.py
-38c258cec55b8b4422ecb9c7ed2e5d1911154559fb2ac6e009b7de3fb844a7e8  ./app/server/httpapi.py
+795205f01a59f7812539e4b26a13cc9c4f7a6316f505fb938b9b7fa1da2c526f  ./app/server/httpapi.py
 294c1ad43e73d99d163d151b595d5937fbc5dd4bd17a4d29929cd52d407f1b75  ./app/server/httpclient.py
 17122a696c7e3f256362374b12c8e7ad42571291c78056b5bf09e87a994f1ebe  ./app/server/legal.py
 bca0b36ef46b33d0fbb612f2469d057e514816b1961e46aa07cfbc929fb630a6  ./app/server/mailer.py
@@ -21,7 +21,7 @@ edf566251a964dcbb86f21de6d22485d3a908125d8c9656e07714f3f51795399  ./app/server/m
 fc4d450335ecd8198e40f7f4c306fd3d0727cf269d7415385a0c4673bea2cbab  ./app/server/plans.py
 0f978e243278d164a32ba6dba551728e3860894ba93556800e95d46509033439  ./app/server/providers/__init__.py
 cabe21c30941ebe2df581e13a3fba9c0357fe17ad436adc0e76bafba690ee93e  ./app/server/providers/baidu.py
-11dbd1e258c3970b7ed7968b03e85674b515c9fcbb4e2f1364e96395e8dd893f  ./app/server/providers/baidu_fnos.py
+4697c8159ee634723dd2e9e28b9156773bcfc5f1f0af9cdf8f8e8172ab08278a  ./app/server/providers/baidu_fnos.py
 33eb104d51a14d12a7192c4b4deeb05acc1cc8e366dd7dc7dc4a14293f64787d  ./app/server/providers/base.py
 7797c7dd2b543c0841349ec1c192d6bbf819d1595fc913c71c2bafc77f1baa6b  ./app/server/providers/pan123.py
 c10fe8ffaa98a667da03c38714e9b1bb9ba8b163f286329913d8cdd60f940638  ./app/server/providers/quark.py
@@ -33,11 +33,11 @@ f595e3603528342723293141b7a4a0e9eccdb71d871cf3d031652f0b1a763e52  ./app/server/s
 eba015ebbdcd246a6caaebdca625e1a0fc0b53baed55a9d9f8751b470e5a9c3e  ./app/server/updater_bridge_funcs.txt
 ba797520d70d2063319d49d9dcbd8a25cb3df33a875ee3849145274961885045  ./app/server/updater_bridge_route.txt
 e787fa9d293288df218d136d2a56e136c4e54db9bb0a197c0b3b58017ded20ed  ./app/server/util.py
-e987bdc567c50e3ca3d81942ce60d1ccfc04945165e15f41ea44e72f1785af54  ./app/server/worker.py
+32a4a754f9533750c72de83db83defc93ac5dd0fe1844bda591547fcccf1c5c9  ./app/server/worker.py
 f7abf713eb183e5e5a3b1c62268ce766d089d96d277ce74fbd8e0d28ed36a8cc  ./app/server/zipstream.py
 50ae1afd3facdd07e6a25b4edf69482a46276b5fb1d6703d856548f187ec5d74  ./app/ui/THIRD-PARTY.md
 80c92264bbed28f326a20fcb83942217b1fd44b0b5026fbd38b0644b5fd81991  ./app/ui/app.css
-d57ada8e1071cadf8d9c93320832ba82a32579b4d4f798b8b84b807aa1654c69  ./app/ui/app.js
+d957aa6aff97e5721a9dc296e5a3a187f79edde19ace2660f59b52ebff8f49f9  ./app/ui/app.js
 f2c23cca917afe969e705bb3a6be436c44a869a176f1bd6e03743640bda87b45  ./app/ui/config
 6ba1fcee131e7f95d7d1cf7c1b37c5428fd06986c40c7e0d51a9bcf3b62fe00e  ./app/ui/favicon.ico
 fa7ed78112acf8af2a31cca2c03ecc2096efbe3cc96421e2f99a7a8b6582f221  ./app/ui/icon-192.png
@@ -52,7 +52,7 @@ bc4f0d4680a9087239231f05feb98efc7acdae4ad6be8157ec1f67d7857fa64d  ./app/ui/index
 b99148fc45db7a9fba0c40fc211536b2e8b575ca4f8c77e814345899b9b06b33  ./app/ui/logo.svg
 cf672934f6e62f8b4ec1323df962f3176c9b76d131b57ad1cba80cd30751673a  ./app/ui/manifest.webmanifest
 c541ef06327885a8415bca8df6071e14189b4855336def4f36db54bde8484f36  ./app/ui/qrcode.min.js
-1663cb8ffd6c2e688b3760dc1d5b5b0bc193d2e1c49cc6049f25050ec8f7bbdd  ./cloudshare.fpk
+8e018045b52a5e1e5690e2c5d2ad6f611f842573e2c53f00842e94e5fb8ca3ce  ./cloudshare.fpk
 9961cd910de6577455d2b7053368d2004c1bed500088aae343890ec8b15716d5  ./cmd/config_callback
 9961cd910de6577455d2b7053368d2004c1bed500088aae343890ec8b15716d5  ./cmd/config_init
 ef4cd083a4462519518c664850347c75690d287716845b3839fd71b7e8055857  ./cmd/install_callback
@@ -66,7 +66,7 @@ e8d5f15a4a6c4fb313b00c31fc76c9b773eb1b85d52da43286d0aca0df5c1e47  ./cmd/uninstal
 ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356  ./config/resource
 c484e95bc0934c31c51f527c3fcfd04d1654ce1957dc4c3e13c4d0deb7a2ffae  ./docs/screenshots/mobile-chart.png
 1681a02702be7d98e44d504013dfd9ff57374df7855c45b3271fd5b23945b0c1  ./docs/screenshots/mobile-detail.png
-3da87a8ad2a8d34abbdf3f7ed2adaab91d297ae660b6a2c353a8bd05b37cafbd  ./manifest
+8b0c449bd39749c68a85b11a2763bf6e03274f8deb1f9a7f4aeb2d9553bb7cbc  ./manifest
 f1adde7a1561d2eae5bef4681d4817bb3cdb2e4134cb41d5ef4f1c4b029662ba  ./releases/cloudshare_1.1.0.fpk
 51425728cda43e6dad1f76030f312fa4eb7d0c80c2a0fb85ac59a31a5ddf7312  ./releases/cloudshare_1.2.0.fpk
 8a62a6b5f0cb4fd7ff24fd1abec52f37d2ed6f48510e6a47fb5a4a71664f983d  ./releases/cloudshare_1.2.1.fpk
@@ -93,6 +93,7 @@ ae6937c92f1e86e83100ea59f646b66c389176e4c335cbb17cf117dc1270e3f5  ./releases/clo
 e4ff9775e8f1d62de017a555b1de5348d6af4e5369f0b8e16e151277cf0cacc0  ./releases/cloudshare_1.9.5.fpk
 0e49892133d62116c2908f1498066642b3cced23c64b5c2a2a8a6f1de83a7020  ./releases/cloudshare_1.9.6.fpk
 1663cb8ffd6c2e688b3760dc1d5b5b0bc193d2e1c49cc6049f25050ec8f7bbdd  ./releases/cloudshare_1.9.7.fpk
+8e018045b52a5e1e5690e2c5d2ad6f611f842573e2c53f00842e94e5fb8ca3ce  ./releases/cloudshare_1.9.8.fpk
 2eadff39b7592c17ce934557c2033fb03bc3698637fb481855b63df6da2da731  ./updater-integration/README.md
 8b916e750ca41284a72976d73836d44b3222f35121c0836d7d2bc3c3ba592fb2  ./updater-integration/fnos-update-manager-main.py
 8728823dbb6f44f4c41310346cbe7647df5ef569b82d564e8f4a39567393f1e8  ./updater-integration/ui/index.html

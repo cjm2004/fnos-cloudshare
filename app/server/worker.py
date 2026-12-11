@@ -474,8 +474,40 @@ def cleanup_task(task_id: str) -> None:
         log.warning("local cleanup failed for %s", task_id)
 
 
+_LAST_HEARTBEAT = [0.0]
+
+
+def _heartbeat_accounts() -> None:
+    """Touch provider sessions every ~10 min so they don't idle out."""
+    now = time.time()
+    if now - _LAST_HEARTBEAT[0] < 600:
+        return
+    _LAST_HEARTBEAT[0] = now
+    try:
+        accounts = [a for a in db.list_accounts(enabled_only=True) if a["type"] == "baidu_fnos"]
+    except Exception:
+        return
+    for account in accounts:
+        try:
+            config = json.loads(sealer().open(account["config"]).decode("utf-8"))
+            provider = build(account["type"], config)
+            if hasattr(provider, "ping"):
+                provider.ping()
+            db.set_account_status(account["id"], "ok", "")
+        except ProviderError as exc:
+            if exc.code in ("auth", "bad_config"):
+                db.set_account_status(account["id"], "error", str(exc)[:300])
+                log.warning("account %s heartbeat failed: %s", account["id"], exc)
+        except Exception:
+            log.debug("heartbeat error", exc_info=True)
+
+
 def _cleanup_loop() -> None:
     while not _STOP.wait(60):
+        try:
+            _heartbeat_accounts()
+        except Exception:
+            log.warning("heartbeat loop failed", exc_info=True)
         try:
             plans.sweep_expired()
             grants.expire_stale()

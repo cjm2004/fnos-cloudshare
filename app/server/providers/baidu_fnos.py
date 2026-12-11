@@ -132,6 +132,11 @@ class BaiduFnosProvider(Provider):
 
     # -- official app share/download ------------------------------------
 
+    def ping(self) -> dict[str, Any]:
+        """Cheap liveness check: only /user/info, keeps the fnOS session warm."""
+        info = self._user_info()
+        return {"uk": str(info.get("uk") or "")}
+
     def test(self) -> dict[str, Any]:
         info = self._user_info()
         nas = self._call("/p/rest/2.0/xpan/nas", params={"method": "uinfo", "vip_version": "v2"})

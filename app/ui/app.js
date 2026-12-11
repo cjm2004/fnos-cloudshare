@@ -1481,7 +1481,7 @@ function openAccountModal(account = null) {
             <div class="notice info">${icon('link')}<div><b>使用飞牛官方百度网盘 App 的 P2P 下载。</b>需要填写飞牛 fnOS 登录 Cookie，不是百度网盘 Cookie。</div></div>
             <div class="field"><label>飞牛地址</label><input class="input" id="acc-fnos-url" value="${esc(ed.fnos_url || 'http://127.0.0.1:1000')}" placeholder="http://127.0.0.1:1000"></div>
             <div class="field"><label>fnOS Cookie</label><textarea class="textarea" id="acc-fnos-cookie" placeholder="${ed.has_cookie ? '已保存，留空保持不变' : '复制浏览器 Cookie，例如 ost=...'}">${isEdit ? '' : ''}</textarea>
-              <div class="hint">登录飞牛 NAS 网页后打开「百度网盘」应用 → F12 → Application/存储 → Cookies → 复制 <code class="inline-code">ost</code> 的值，粘贴为 <code class="inline-code">ost=...</code>。Cookie 会加密保存。</div>
+              <div class="hint">登录飞牛 NAS 网页时<b>勾选「保持登录」</b>，再打开「百度网盘」应用 → F12 → Application/存储 → Cookies → 复制 <code class="inline-code">ost</code> 的值，粘贴为 <code class="inline-code">ost=...</code>。<br>勾选「保持登录」的 Cookie 有效期约 24 小时；没勾选只能维持几小时。后台每 10 分钟会自动探活一次。</div>
             </div>
             <div class="field"><label>临时下载目录</label><input class="input" id="acc-fnos-dir" value="${esc(ed.fnos_download_dir || '/vol1/1000/下载/暂存/CloudShare')}" placeholder="/vol1/1000/下载/暂存/CloudShare">
               <div class="hint">官方百度网盘 App 会把文件下载到这里，CloudShare 再复制到任务缓存。必须是飞牛用户文件空间里的目录，默认 /vol1/1000/下载/暂存/CloudShare 由安装脚本自动创建并授权。</div>
