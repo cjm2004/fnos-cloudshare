@@ -2430,7 +2430,10 @@ function planBanner(plan, usage) {
 
 function planFeatureList(p) {
   const items = [];
-  if (p.quota_bytes) items.push(`额外容量 ${p.quota_label}（叠加在原有容量上）`);
+  if (p.quota_bytes) {
+    const cycle = p.quota_days ? `/${p.quota_days} 天` : '/周期';
+    items.push(`额外容量 ${p.quota_label}${cycle}（叠加在原基础上）`);
+  }
   else items.push('容量不限');
   if (p.egress_bytes) items.push(`下载容量 +${fmtBytes(p.egress_bytes)}`);
   items.push(p.speed_kbps ? `限速提升到 ${p.speed_label}（取更快）` : '不限速');
@@ -2617,7 +2620,8 @@ function openPlanEditor(plan) {
       <div class="field"><label>有效期（天，0 = 长期）</label><input class="input" id="p-days" type="number" min="0" value="${p.duration_days}"></div>
     </div>
     <div class="field-row">
-      <div class="field"><label>容量 · 入库（GB，0 不限）</label><input class="input" id="p-quota" type="number" min="0" step="1" value="${p.quota_bytes ? Math.round(p.quota_bytes / 1073741824) : 0}"></div>
+      <div class="field"><label>容量 · 入库（GB，0 不限）</label><input class="input" id="p-quota" type="number" min="0" step="0.1" value="${p.quota_bytes ? (p.quota_bytes / 1073741824).toFixed(2) : 0}"></div>
+      <div class="field"><label>容量周期（天，0 = 跟随用户自己的周期）</label><input class="input" id="p-quota-days" type="number" min="0" max="3650" value="${p.quota_days || 0}"><div class="hint">填 1 = 每天这么多；填 30 = 每 30 天这么多；0 = 跟随用户配额周期。</div></div>
       <div class="field"><label>下载容量 · 出库（GB，0 不限）</label><input class="input" id="p-egress" type="number" min="0" step="1" value="${p.egress_bytes ? Math.round(p.egress_bytes / 1073741824) : 0}"></div>
       <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" id="p-speed" type="number" min="0" value="${p.speed_kbps}"><div class="hint">5 MB/s = 5120 KB/s。</div></div>
     </div>
@@ -2646,6 +2650,7 @@ function openPlanEditor(plan) {
           price: Number(root.querySelector('#p-price').value || 0),
           duration_days: Number(root.querySelector('#p-days').value || 0),
           quota_bytes: Math.round(Number(root.querySelector('#p-quota').value || 0) * 1073741824),
+          quota_days: Number(root.querySelector('#p-quota-days').value || 0),
           egress_bytes: Math.round(Number(root.querySelector('#p-egress').value || 0) * 1073741824),
           speed_kbps: Number(root.querySelector('#p-speed').value || 0),
           max_tasks: Number(root.querySelector('#p-tasks').value || 0),

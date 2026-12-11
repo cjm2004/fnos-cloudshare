@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 
+import charges
 import db
 import grants
 import plans
@@ -194,10 +195,10 @@ def _execute(task_id: str) -> None:
         settings = db.all_settings()
         limits = services.effective_limits(user)
         quota = int(limits["quota_bytes"] or 0)
-        used = db.usage_bytes_cycle(user)
+        remaining = int(limits["remaining_bytes"] or 0)
         reserved = db.reserved_bytes(user["id"])
-        if quota > 0 and used + reserved + total > quota:
-            remain = max(0, quota - used - reserved)
+        if quota > 0 and remaining - reserved < total:
+            remain = max(0, remaining - reserved)
             _fail(task, f"超出下载配额：本任务 {human_size(total)}，剩余 {human_size(remain)}",
                   "quota")
             _cleanup_remote(provider, prepared)
@@ -286,6 +287,10 @@ def _execute(task_id: str) -> None:
             _bump(task_id, done_bytes, force=True)
 
         # Finalise -------------------------------------------------------
+        try:
+            charges.split(user, _plan_row_for(user), total)
+        except Exception:
+            log.exception("quota charge failed for %s", task_id)
         with db.db() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO usage_ledger(user_id,task_id,bytes,created_at) "
@@ -409,6 +414,17 @@ def _mark_file(file_id: str, status: str, downloaded: int, size: int) -> None:
 def _cancelled(task_id: str) -> bool:
     task = db.task_by_id(task_id)
     return not task or task["status"] in ("canceled", "deleted", "failed")
+
+
+def _plan_row_for(user: dict) -> dict | None:
+    if not user.get("plan_id"):
+        return None
+    try:
+        with db.db() as conn:
+            row = conn.execute("SELECT * FROM plans WHERE id=?", (int(user["plan_id"]),)).fetchone()
+        return dict(row) if row else None
+    except Exception:
+        return None
 
 
 def _mark_account_error(account: dict | None, code: str, message: str) -> None:
