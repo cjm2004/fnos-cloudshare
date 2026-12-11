@@ -2468,18 +2468,20 @@ function planBanner(plan, usage) {
 }
 
 function planSpecs(p) {
-  const cycle = p.quota_days
+  const cycle = p.quota_days === -1 ? '' : p.quota_days
     ? (p.quota_days === 1 ? '天' : `${p.quota_days} 天`)
     : '';
   const rows = [];
   if (p.quota_bytes) {
-    rows.push(['转存', cycle ? `${p.quota_label} / ${cycle}` : p.quota_label]);
+    rows.push(['转存', cycle ? `${p.quota_label} / ${cycle}` : `${p.quota_label}（一次性）`]);
   } else {
     rows.push(['转存', '不限']);
   }
-  const eCycle = p.egress_days ? (p.egress_days === 1 ? '天' : `${p.egress_days} 天`) : '';
+  const eCycle = p.egress_days === -1 ? '' : p.egress_days
+    ? (p.egress_days === 1 ? '天' : `${p.egress_days} 天`) : '';
   rows.push(['下载', p.egress_bytes
-    ? (eCycle ? `${fmtBytes(p.egress_bytes)} / ${eCycle}` : fmtBytes(p.egress_bytes))
+    ? (eCycle ? `${fmtBytes(p.egress_bytes)} / ${eCycle}`
+       : (p.egress_days === -1 ? `${fmtBytes(p.egress_bytes)}（一次性）` : fmtBytes(p.egress_bytes)))
     : '不限']);
   rows.push(['限速', p.speed_kbps ? p.speed_label : '不限速']);
   rows.push(['并发', p.max_tasks ? `${p.max_tasks} 个` : '不限']);
@@ -2675,9 +2677,28 @@ function openPlanEditor(plan) {
     </div>
     <div class="field-row">
       <div class="field"><label>容量 · 入库（GB，0 不限）</label><input class="input" id="p-quota" type="number" min="0" step="0.1" value="${p.quota_bytes ? (p.quota_bytes / 1073741824).toFixed(2) : 0}"></div>
-      <div class="field"><label>容量周期（天，0 = 跟随用户自己的周期）</label><input class="input" id="p-quota-days" type="number" min="0" max="3650" value="${p.quota_days || 0}"><div class="hint">填 1 = 每天这么多；填 30 = 每 30 天这么多；0 = 跟随用户配额周期。</div></div>
+      <div class="field"><label>容量周期</label>
+        <select class="select" id="p-quota-mode">
+          <option value="once" ${p.quota_days === -1 ? 'selected' : ''}>一次性（用完为止，不重置）</option>
+          <option value="user" ${(!p.quota_days) ? 'selected' : ''}>跟随用户自己的周期</option>
+          <option value="days" ${(p.quota_days > 0) ? 'selected' : ''}>每 N 天重置</option>
+        </select>
+        <div class="row" style="gap:8px;margin-top:8px" id="p-quota-days-wrap">
+          <input class="input" id="p-quota-days" type="number" min="1" max="3650" value="${p.quota_days > 0 ? p.quota_days : 1}" style="max-width:120px">
+          <span class="tiny muted" style="align-self:center">天</span>
+        </div>
+        <div class="hint">一次性 = 买一次只给这么多，用完为止；跟随用户 = 和用户自己的配额周期一起归零；每 N 天 = 按 N 天滚动。</div></div>
       <div class="field"><label>下载容量 · 出库（GB，0 不限）</label><input class="input" id="p-egress" type="number" min="0" step="0.1" value="${p.egress_bytes ? (p.egress_bytes / 1073741824).toFixed(2) : 0}"></div>
-      <div class="field"><label>下载容量周期（天，0 = 跟随用户自己周期）</label><input class="input" id="p-egress-days" type="number" min="0" max="3650" value="${p.egress_days || 0}"><div class="hint">填 1 = 每天这么多；0 = 跟随用户的配额周期。</div></div>
+      <div class="field"><label>下载容量周期</label>
+        <select class="select" id="p-egress-mode">
+          <option value="once" ${p.egress_days === -1 ? 'selected' : ''}>一次性（用完为止，不重置）</option>
+          <option value="user" ${(!p.egress_days) ? 'selected' : ''}>跟随用户自己的周期</option>
+          <option value="days" ${(p.egress_days > 0) ? 'selected' : ''}>每 N 天重置</option>
+        </select>
+        <div class="row" style="gap:8px;margin-top:8px" id="p-egress-days-wrap">
+          <input class="input" id="p-egress-days" type="number" min="1" max="3650" value="${p.egress_days > 0 ? p.egress_days : 1}" style="max-width:120px">
+          <span class="tiny muted" style="align-self:center">天</span>
+        </div></div>
       <div class="field"><label>限速（KB/s，0 不限）</label><input class="input" id="p-speed" type="number" min="0" value="${p.speed_kbps}"><div class="hint">5 MB/s = 5120 KB/s。</div></div>
     </div>
     <div class="field-row">
@@ -2697,6 +2718,15 @@ function openPlanEditor(plan) {
     title: plan ? '编辑套餐' : '新建套餐', body, wide: true,
     foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="p-save">${icon('check')}保存</button>`,
     onMount(root) {
+      const bindMode = (modeId, wrapId) => {
+        const sel = root.querySelector('#' + modeId);
+        const wrap = root.querySelector('#' + wrapId);
+        const sync = () => { wrap.style.display = sel.value === 'days' ? 'flex' : 'none'; };
+        sel.addEventListener('change', sync);
+        sync();
+      };
+      bindMode('p-quota-mode', 'p-quota-days-wrap');
+      bindMode('p-egress-mode', 'p-egress-days-wrap');
       root.querySelector('#p-save').addEventListener('click', async () => {
         const payload = {
           name: root.querySelector('#p-name').value.trim(),
@@ -2705,9 +2735,19 @@ function openPlanEditor(plan) {
           price: Number(root.querySelector('#p-price').value || 0),
           duration_days: Number(root.querySelector('#p-days').value || 0),
           quota_bytes: Math.round(Number(root.querySelector('#p-quota').value || 0) * 1073741824),
-          quota_days: Number(root.querySelector('#p-quota-days').value || 0),
+          quota_days: (() => {
+            const mode = root.querySelector('#p-quota-mode').value;
+            if (mode === 'once') return -1;
+            if (mode === 'user') return 0;
+            return Math.max(1, Number(root.querySelector('#p-quota-days').value || 1));
+          })(),
           egress_bytes: Math.round(Number(root.querySelector('#p-egress').value || 0) * 1073741824),
-          egress_days: Number(root.querySelector('#p-egress-days').value || 0),
+          egress_days: (() => {
+            const mode = root.querySelector('#p-egress-mode').value;
+            if (mode === 'once') return -1;
+            if (mode === 'user') return 0;
+            return Math.max(1, Number(root.querySelector('#p-egress-days').value || 1));
+          })(),
           speed_kbps: Number(root.querySelector('#p-speed').value || 0),
           max_tasks: Number(root.querySelector('#p-tasks').value || 0),
           retention_days: Number(root.querySelector('#p-retention').value || 7),

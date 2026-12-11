@@ -39,7 +39,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.9.6"
+API_VERSION = "1.9.7"
 
 
 class ApiError(Exception):
@@ -1961,9 +1961,9 @@ class App:
             "price_cents": price_cents,
             "duration_days": clamp_int(body.get("duration_days"), 0, 36500, 30),
             "quota_bytes": max(0, parse_bytes(body.get("quota_bytes"))),
-            "quota_days": clamp_int(body.get("quota_days"), 0, 3650, 0),
+            "quota_days": clamp_int(body.get("quota_days"), -1, 3650, 0),
             "egress_bytes": max(0, parse_bytes(body.get("egress_bytes"))),
-            "egress_days": clamp_int(body.get("egress_days"), 0, 3650, 0),
+            "egress_days": clamp_int(body.get("egress_days"), -1, 3650, 0),
             "speed_kbps": max(0, clamp_int(body.get("speed_kbps"), 0, 10 ** 7, 0)),
             "max_tasks": clamp_int(body.get("max_tasks"), 0, 100, 0),
             "retention_days": clamp_int(body.get("retention_days"), 1, 3650, 7),

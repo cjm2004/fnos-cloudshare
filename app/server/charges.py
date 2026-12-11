@@ -18,21 +18,30 @@ import db
 
 
 def _plan_cycle_days(user: dict, plan: dict | None) -> int:
+    """-1 = 一次性（不重置）, 0 = 跟随用户周期, N = 每 N 天。"""
     try:
         days = int((plan or {}).get("quota_days") or 0)
     except (TypeError, ValueError):
         days = 0
-    if days <= 0:
+    if days < 0:
+        return -1
+    if days == 0:
         days = int(user.get("quota_days") or 0)
     return max(0, days)
 
 
 def plan_window(user: dict, plan: dict | None, now: int | None = None) -> int:
-    """Start of the plan quota cycle; lazily advances and persists."""
+    """Start of the plan quota cycle; lazily advances and persists.
+
+    ``-1`` (one-off pack) pins the window at the moment the plan started, so
+    the allowance never refreshes; ``0`` follows the user's own cycle.
+    """
     now = int(now or time.time())
     days = _plan_cycle_days(user, plan)
-    if days <= 0:
-        return 0
+    if days == -1:
+        return int(user.get("plan_started_at") or 0) or int(user.get("created_at") or now)
+    if days == 0:
+        return db.quota_cycle_start(user)
     start = int(user.get("plan_cycle_start") or 0) or now
     span = days * 86400
     if now - start >= span:

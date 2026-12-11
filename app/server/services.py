@@ -20,7 +20,9 @@ def quota_cycle_text(days: Any) -> str:
         days = int(days or 0)
     except (TypeError, ValueError):
         days = 0
-    if days <= 0:
+    if days == -1:
+        return "一次性"
+    if days == 0:
         return "长期"
     return f"{days} 天"
 
@@ -126,8 +128,10 @@ def egress_state(user: dict, plan_row: dict | None) -> dict[str, Any]:
             plan_days = int((plan_row or {}).get("egress_days") or 0)
         except (TypeError, ValueError):
             plan_days = 0
-    # window for the plan bucket
-    if plan_q and plan_days > 0:
+    # window for the plan bucket (-1 = 一次性, 0 = 跟随用户周期)
+    if plan_q and plan_days == -1:
+        start = int(user.get("plan_started_at") or 0) or now
+    elif plan_q and plan_days > 0:
         start = int(user.get("plan_egress_start") or 0) or now
         span = plan_days * 86400
         if now - start >= span:
