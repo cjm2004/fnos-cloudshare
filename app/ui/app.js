@@ -1164,9 +1164,7 @@ async function submitTask() {
     body.passcode = root.querySelector('#share-passcode')?.value.trim() || '';
     if (!body.url) { toast('请粘贴分享链接', 'error'); return; }
     const active = state.me?.providers || [];
-    let detected = /(?:123pan\.com|123pan\.cn|123684\.com|123865\.com|share\.123pan\.cn)/i.test(body.url) ? 'pan123'
-      : /pan\.baidu\.com|yun\.baidu\.com/i.test(body.url) ? 'baidu'
-      : /(?:pan|drive)\.quark\.cn/i.test(body.url) ? 'quark' : '';
+    let detected = detectProvider(body.url);
     if (detected === 'baidu' && p === 'baidu_fnos') detected = 'baidu_fnos';
     if (detected && active.includes(detected)) body.provider = detected;
   }
@@ -1181,13 +1179,21 @@ async function submitTask() {
   finally { btn.dataset.loading = 'false'; }
 }
 
+function detectProvider(url) {
+  const u = String(url || '');
+  // 123 云盘：www.123pan.com(com) / 123684.com / 123865.com / 随机子域.share.123pan.cn/123pan/...
+  if (/(?:123pan\.com|123pan\.cn|123684\.com|123865\.com|share\.123pan\.cn)/i.test(u)) return 'pan123';
+  if (/(?:pan|yun)\.baidu\.com/i.test(u)) return 'baidu';
+  if (/(?:pan|drive)\.quark\.cn/i.test(u)) return 'quark';
+  return '';
+}
+
 async function quickSubmit() {
   const input = $('#quick-url');
   if (!input || !input.value.trim()) { openSubmitModal(); return; }
   const url = input.value.trim();
   const active = state.me?.providers || [];
-  let provider = /baidu\.com/i.test(url) ? 'baidu' : /quark\.cn/i.test(url) ? 'quark'
-    : /(?:123pan\.com|123684\.com|123865\.com)/i.test(url) ? 'pan123' : '';
+  let provider = detectProvider(url);
   if (provider === 'baidu' && !active.includes('baidu') && active.includes('baidu_fnos')) provider = 'baidu_fnos';
   if (!provider) { toast('无法识别链接，请确认是夸克、百度或 123 云盘分享链接', 'error'); return; }
   if (!hasProvider(provider)) { toast('你没有使用该网盘的权限', 'error'); return; }
