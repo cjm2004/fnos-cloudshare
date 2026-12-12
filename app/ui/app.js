@@ -800,19 +800,74 @@ async function renderDashboard() {
   const me = state.me;
   const hour = new Date().getHours();
   const greet = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
-  const pct = u.quota_bytes ? Math.min(100, u.percent) : 100;
-  const circumference = 2 * Math.PI * 52;
-  const offset = circumference - (pct / 100) * circumference;
   const providers = data.providers || [];
+  const allowed = data.allowed_providers || [];
+  const perProv = data.per_provider || {};
   const active = (data.recent_tasks || []).filter((t) => ['pending', 'resolving', 'transferring', 'downloading'].includes(t.status));
   const ready = (data.recent_tasks || []).filter((t) => t.status === 'ready');
+  const balance = (me.balance_cents || 0) / 100;
+  const vouchers = me.voucher_count || 0;
+
+  // 通用（全局）额度
+  const quotaTotal = u.quota_bytes;
+  const egressTotal = u.egress_quota_bytes || 0;
+  const card = (label, value, sub, icn, tone, href) => `<a class="card dash-stat ${tone || ''}" ${href ? `href="${href}"` : ''}>
+      <div class="ds-icon">${icon(icn)}</div>
+      <div class="ds-body"><div class="ds-value">${value}</div><div class="ds-label">${label}</div>
+        <div class="ds-sub">${sub}</div></div></a>`;
+
+  const provCard = (p) => {
+    const d = perProv[p];
+    const avail = providers.includes(p);
+    if (!d) {
+      return `<div class="card prov-card unavailable">
+        <div class="row" style="gap:10px;align-items:center">
+          <div class="account-logo ${p}">${providerLetter(p)}</div>
+          <div class="grow"><div class="pc-name">${providerLabel(p)}</div><div class="tiny muted">${avail ? '可用' : '暂无可用账号'}</div></div>
+          <span class="badge badge-rose">未开通</span>
+        </div>
+        <div class="tiny muted" style="margin-top:8px">如需使用请联系管理员开通该网盘权限。</div>
+      </div>`;
+    }
+    const qPct = d.quota_bytes ? Math.min(100, Math.round(d.used_bytes * 100 / d.quota_bytes)) : 0;
+    const ePct = d.egress_quota_bytes ? Math.min(100, Math.round(d.egress_used_bytes * 100 / d.egress_quota_bytes)) : 0;
+    const planTag = d.plan_covers
+      ? '<span class="badge badge-green">套餐额度适用</span>'
+      : '<span class="badge">仅基础额度</span>';
+    return `<div class="card prov-card ${avail ? '' : 'unavailable'}">
+      <div class="row-between" style="align-items:flex-start">
+        <div class="row" style="gap:10px;align-items:center">
+          <div class="account-logo ${p}">${providerLetter(p)}</div>
+          <div><div class="pc-name">${providerLabel(p)}</div>
+            <div class="tiny muted">${avail ? '可以提交该网盘链接' : '未配置账号，暂不可用'}</div></div>
+        </div>
+        ${planTag}
+      </div>
+      <div class="pc-metric">
+        <div class="pc-metric-head"><span>转存容量</span>
+          <span class="${d.quota_bytes && d.remaining_bytes <= 0 ? 'text-rose' : ''}">${d.quota_bytes ? `剩 ${esc(d.remaining_text)}` : '不限'}</span></div>
+        <div class="pc-bar"><i style="width:${qPct}%"></i></div>
+        <div class="tiny muted">${d.quota_bytes ? `已用 ${fmtBytes(d.used_bytes)} / ${esc(d.quota_text)}` : '管理员未限制'}</div>
+      </div>
+      <div class="pc-metric">
+        <div class="pc-metric-head"><span>下载流量</span>
+          <span class="${d.egress_quota_bytes && d.egress_remaining_bytes <= 0 ? 'text-rose' : ''}">${d.egress_quota_bytes ? `剩 ${esc(d.egress_remaining_text)}` : '不限'}</span></div>
+        <div class="pc-bar egress"><i style="width:${ePct}%"></i></div>
+        <div class="tiny muted">${d.egress_quota_bytes ? `已用 ${fmtBytes(d.egress_used_bytes || 0)} / ${esc(d.egress_quota_text)}` : '管理员未限制'}</div>
+      </div>
+    </div>`;
+  };
+
+  const ordered = Array.from(new Set([...allowed, ...Object.keys(perProv)]));
+  const provCards = ordered.length ? ordered.map(provCard).join('')
+    : `<div class="card">${emptyState('server', '还没有可用网盘', '请联系管理员为你开通网盘权限。')}</div>`;
 
   $('#view').innerHTML = `
     <div class="page-head rise">
       <div>
         <div class="eyebrow">DASHBOARD</div>
         <h1 class="page-title">${greet}，${esc(me.username)}</h1>
-        <div class="page-desc">${new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })} · 今天也把喜欢的资源放进自己的网盘吧</div>
+        <div class="page-desc">${new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })} · 把喜欢的资源转存到服务器，再随时下载</div>
       </div>
       <div class="row">
         <button class="icon-btn" data-act="ann-center" aria-label="公告中心" title="公告中心">${icon('bell')}</button>
@@ -821,44 +876,57 @@ async function renderDashboard() {
     </div>
     ${state.site?.announcement ? `<div class="notice info rise" style="margin-bottom:18px">${icon('info')}<div>${esc(state.site.announcement)}</div></div>` : ''}
     ${(me.pending_orders && me.role !== 'admin') ? `<div class="notice rise" style="margin-bottom:18px;border-color:rgba(251,191,36,.35);color:var(--amber)">${icon('alert')}<div>你有 ${me.pending_orders} 笔待支付订单。<a href="#/orders" style="text-decoration:underline">去我的订单继续支付</a></div></div>` : ''}
+
+    <div class="dash-stats rise rise-2">
+      ${card('账户余额', '¥' + balance.toFixed(2), '可直接抵扣套餐', 'wallet', '', '#/wallet')}
+      ${card('转存容量', quotaTotal ? fmtBytes(u.remaining_bytes) : '不限', quotaTotal ? `共 ${fmtBytes(quotaTotal)}${u.quota_days ? ` · 每 ${u.quota_days} 天重置` : ''}` : '管理员未限制', 'archive', '', '#/account')}
+      ${card('下载流量', egressTotal ? fmtBytes(u.egress_remaining_bytes || 0) : '不限', egressTotal ? `共 ${fmtBytes(egressTotal)}` : '管理员未限制', 'download', 'blue', '#/account')}
+      ${card('我的券', `${vouchers} 张`, vouchers ? '待领取/待使用' : '暂无可用券', 'ticket', 'amber', '#/grants')}
+    </div>
+
     ${state.me && data.plans_enabled && data.plan && data.plan.plan_id ? `<div class="mt16">${planBanner(data.plan, u)}</div>` : ''}
-    <div class="hero-grid rise rise-2">
-      <div class="card quota-card glow">
-        <div class="usage-wrap">
-          <div class="usage-head">
-            <div class="usage-title">${icon('chart')}流量使用</div>
-            <div class="tiny muted">${u.quota_days ? `每 ${u.quota_days} 天归零` : '不重置'}</div>
-          </div>
-          ${usageBars(u)}
-          ${u.reserved_bytes ? `<div class="usage-foot">进行中的任务已预留 ${fmtBytes(u.reserved_bytes)}，完成后才计入</div>` : ''}
+
+    <div class="section-head mt28"><div class="section-title">${icon('server')}我的网盘与额度</div>
+      <span class="tiny muted">${allowed.length ? `已开通 ${allowed.length} 个网盘` : '未开通网盘'}</span></div>
+    <div class="prov-grid">${provCards}</div>
+
+    <div class="grid g2 mt16" style="align-items:start">
+      <div class="card quick-submit">
+        <div class="row-between"><div class="section-title">${icon('link')}快速提交</div><span class="tiny muted">自动识别网盘</span></div>
+        <div class="quick-input">
+          <input class="input" id="quick-url" placeholder="${providers.length === 1 && providers[0] === 'webdav' ? '点击「提交链接」选择 WebDAV 文件…' : '粘贴夸克 / 百度 / 123 分享链接…'}" autocomplete="off">
+          <button class="btn btn-primary" data-act="quick-submit">${icon('arrowRight')}<span class="btn-label">开始</span></button>
         </div>
-        <div class="quota-chips">
+        <div class="provider-pills mt12" style="margin-top:10px">
+          ${providers.map((p) => `<span class="pill ${p}"><span class="dot"></span>${providerShort(p)}</span>`).join('')}
+          ${providers.length ? '' : '<span class="tiny muted">暂无可用网盘，请联系管理员</span>'}
+        </div>
+        <div class="quota-chips" style="margin-top:12px">
           <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
           <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
           <span class="badge">${icon('calendar')}${u.retention_days || me.retention_days || 7} 天缓存</span>
         </div>
-        ${me.plans_enabled ? `<div class="row" style="gap:8px;margin-top:2px">
+        ${me.plans_enabled ? `<div class="row" style="gap:8px;margin-top:10px">
           <a class="btn btn-sm" href="#/plans">${icon('wallet')}${data.plan && data.plan.plan_id ? '查看 / 续费套餐' : '购买套餐'}</a>
+          <a class="btn btn-sm btn-ghost" href="#/grants">${icon('ticket')}我的券</a>
         </div>` : ''}
       </div>
       <div class="stack">
-        <div class="card quick-submit">
-          <div class="row-between"><div class="section-title">${icon('link')}快速提交</div><span class="tiny muted">自动识别网盘</span></div>
-          <div class="quick-input">
-            <input class="input" id="quick-url" placeholder="${providers.length === 1 && providers[0] === 'webdav' ? '点击「提交链接」选择 WebDAV 文件…' : '粘贴夸克 / 百度 / 123 分享链接…'}" autocomplete="off">
-            <button class="btn btn-primary" data-act="quick-submit">${icon('arrowRight')}<span class="btn-label">开始</span></button>
-          </div>
-          <div class="provider-pills mt12" style="margin-top:10px">
-            ${providers.map((p) => `<span class="pill ${p}"><span class="dot"></span>${providerShort(p)}</span>`).join('')}
-            ${providers.length ? '' : '<span class="tiny muted">暂无可用网盘，请联系管理员</span>'}
-          </div>
-        </div>
         <div class="grid g2">
           <div class="card mini-stat"><div class="ms-icon">${icon('folder')}</div><div class="ms-value">${data.ready_count}</div><div class="ms-label">可下载任务</div></div>
           <div class="card mini-stat indigo"><div class="ms-icon">${icon('refresh')}</div><div class="ms-value">${active.length}</div><div class="ms-label">进行中的任务</div></div>
         </div>
+        <div class="card card-pad">
+          <div class="section-title" style="margin-bottom:8px">${icon('chart')}额度说明</div>
+          <div class="tiny muted" style="line-height:1.7">
+            转存容量：网盘 → 服务器，按任务实际大小扣减。<br>
+            下载流量：服务器 → 你的设备，按实际发送字节扣减。<br>
+            套餐若限定了网盘，只对该网盘的任务生效；其它网盘只用你的基础额度。
+          </div>
+        </div>
       </div>
     </div>
+
     <div class="section-head mt28"><div class="section-title">${icon('refresh')}进行中的任务</div><a class="btn btn-ghost btn-sm" href="#/files">全部文件 ${icon('chevronRight')}</a></div>
     <div class="card card-pad" id="live-tasks">
       ${active.length ? active.map((t) => taskRow(t)).join('') : emptyState('inbox', '当前没有进行中的任务', '粘贴一个分享链接，服务器会在后台自动转存并下载。')}

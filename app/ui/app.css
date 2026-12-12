@@ -1035,3 +1035,28 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   background: none; border: 0; color: var(--muted); font-size: 10px; padding: 6px 4px; cursor: pointer; }
 .mnav-more svg { width: 20px; height: 20px; }
 .mnav-more span { font-size: 10px; }
+
+/* 概览：数据卡与网盘额度卡 */
+.dash-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 900px) { .dash-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.dash-stat { display: flex; gap: 12px; align-items: center; padding: 14px 16px; text-decoration: none; color: inherit; }
+.dash-stat:hover { border-color: var(--line-strong); }
+.ds-icon { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center;
+  background: rgba(45, 212, 191, .14); color: var(--accent); flex: none; }
+.dash-stat.blue .ds-icon { background: rgba(96, 165, 250, .14); color: var(--blue); }
+.dash-stat.amber .ds-icon { background: rgba(251, 191, 36, .16); color: var(--amber); }
+.ds-icon svg { width: 19px; height: 19px; }
+.ds-value { font-size: 19px; font-weight: 800; line-height: 1.15; }
+.ds-label { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+.ds-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+.prov-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.prov-card { padding: 14px 16px; }
+.prov-card.unavailable { opacity: .72; }
+.pc-name { font-weight: 700; font-size: 14px; }
+.pc-metric { margin-top: 12px; }
+.pc-metric-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-2); margin-bottom: 5px; }
+.pc-bar { height: 6px; border-radius: 99px; background: var(--panel-3); overflow: hidden; margin-bottom: 4px; }
+.pc-bar i { display: block; height: 100%; background: linear-gradient(90deg, #5eead4, #14b8a6); }
+.pc-bar.egress i { background: linear-gradient(90deg, #93c5fd, #3b82f6); }
+.text-rose { color: var(--rose); }

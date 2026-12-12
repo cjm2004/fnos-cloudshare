@@ -193,13 +193,14 @@ def _execute(task_id: str) -> None:
 
         # Quota / storage pre-flight -------------------------------------
         settings = db.all_settings()
-        limits = services.effective_limits(user)
+        quota_provider = "baidu" if task.get("provider") == "baidu_fnos" else (task.get("provider") or None)
+        limits = services.effective_limits(user, provider=quota_provider)
         quota = int(limits["quota_bytes"] or 0)
         remaining = int(limits["remaining_bytes"] or 0)
         reserved = db.reserved_bytes(user["id"])
         if quota > 0 and remaining - reserved < total:
             remain = max(0, remaining - reserved)
-            _fail(task, f"超出下载配额：本任务 {human_size(total)}，剩余 {human_size(remain)}",
+            _fail(task, f"超出转存容量：本任务 {human_size(total)}，剩余 {human_size(remain)}",
                   "quota")
             _cleanup_remote(provider, prepared)
             return
@@ -288,7 +289,7 @@ def _execute(task_id: str) -> None:
 
         # Finalise -------------------------------------------------------
         try:
-            charges.split(user, _plan_row_for(user), total)
+            charges.split(user, _plan_row_for(user), total, provider=task.get("provider") or "")
         except Exception:
             log.exception("quota charge failed for %s", task_id)
         with db.db() as conn:

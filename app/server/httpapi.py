@@ -42,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.15.0"
+API_VERSION = "1.15.1"
 
 
 class ApiError(Exception):
@@ -777,9 +777,33 @@ class App:
                 "WHERE user_id=? AND status='ready' AND (expires_at IS NULL OR expires_at>?)",
                 (user["id"], int(time.time())),
             ).fetchone()
+        # 每个网盘各自的额度（套餐可能只覆盖部分网盘）
+        per_provider = {}
+        for prov in services.user_providers(user):
+            key = "baidu" if prov == "baidu_fnos" else prov
+            try:
+                s2 = services.usage_summary(user, provider=key)
+            except Exception:
+                continue
+            per_provider[prov] = {
+                "quota_bytes": s2["quota_bytes"], "used_bytes": s2["used_bytes"],
+                "remaining_bytes": s2["remaining_bytes"], "percent": s2["percent"],
+                "quota_text": s2["quota_text"], "remaining_text": s2["remaining_text"],
+                "plan_quota_bytes": s2["plan_quota_bytes"],
+                "voucher_quota_bytes": s2["voucher_quota_bytes"],
+                "egress_quota_bytes": s2["egress_quota_bytes"],
+                "egress_used_bytes": s2["egress_used_bytes"],
+                "egress_remaining_bytes": s2["egress_remaining_bytes"],
+                "egress_percent": s2["egress_percent"],
+                "egress_quota_text": s2["egress_quota_text"],
+                "egress_remaining_text": s2["egress_remaining_text"],
+                "plan_covers": bool(s2["plan_quota_bytes"] > 0),
+            }
         return {"ok": True, "data": {
             "usage": usage,
             "providers": services.available_providers(user),
+            "allowed_providers": services.user_providers(user),
+            "per_provider": per_provider,
             "webdav_accounts": services.webdav_accounts_for(user),
             "recent_tasks": [services.task_json(t) for t in tasks],
             "ready_count": int(count_row["n"] or 0),
@@ -840,9 +864,12 @@ class App:
         max_tasks = int(services.effective_limits(self.user)["max_tasks"] or 0)
         if max_tasks > 0 and active >= max_tasks:
             raise ApiError(f"同时进行的任务不能超过 {max_tasks} 个", 429, "too_many_tasks")
-        usage = services.usage_summary(self.user)
+        quota_provider = "baidu" if provider == "baidu_fnos" else provider
+        usage = services.usage_summary(self.user, provider=quota_provider)
         if usage["quota_bytes"] > 0 and usage["remaining_bytes"] <= usage["reserved_bytes"]:
-            raise ApiError("下载配额已用完，请联系管理员或等待配额重置", 403, "quota_exhausted")
+            raise ApiError(
+                f"该网盘的转存容量已用完（剩余 {usage['remaining_text']}），请联系管理员或等待额度重置",
+                403, "quota_exhausted")
 
         account = None
         account_id = None
@@ -996,7 +1023,8 @@ class App:
             raise ApiError("没有可打包的文件", 404, "empty")
         total = sum(int(r["size"] or 0) for r in files)
         if ctx["handler"].command != "HEAD":
-            self._check_egress(total)
+            prov = "baidu" if (task.get("provider") == "baidu_fnos") else (task.get("provider") or "")
+            self._check_egress(total, provider=prov)
         archive = f"{safe_filename(task['title'])}.zip"
         handler = ctx["handler"]
         handler.send_response(200)
@@ -1010,7 +1038,8 @@ class App:
         handler.close_connection = True
         if handler.command == "HEAD":
             return STREAMED
-        kbps = services.effective_speed(self.user)
+        _p = "baidu" if (task.get("provider") == "baidu_fnos") else (task.get("provider") or None)
+        kbps = services.effective_speed(self.user, _p)
         sent = 0
         started = int(time.time())
         try:
@@ -1035,9 +1064,43 @@ class App:
     @route("GET", r"/api/usage")
     def usage_history(self, ctx):
         days = clamp_int(ctx["query"].get("days"), 7, 60, 14)
+        # 每个可用网盘各自的剩余额度（套餐可能只对特定网盘生效）
+        per_provider = {}
+        try:
+            plan_row = plans.get_plan(int(self.user["plan_id"])) if self.user.get("plan_id") else None
+            if plan_row is not None and not services.plan_active(self.user):
+                plan_row = None
+        except Exception:
+            plan_row = None
+        for prov in services.user_providers(self.user):
+            key = "baidu" if prov == "baidu_fnos" else prov
+            try:
+                s2 = services.usage_summary(self.user, provider=key)
+            except Exception:
+                continue
+            per_provider[prov] = {
+                "quota_bytes": s2["quota_bytes"],
+                "used_bytes": s2["used_bytes"],
+                "remaining_bytes": s2["remaining_bytes"],
+                "percent": s2["percent"],
+                "quota_text": s2["quota_text"],
+                "remaining_text": s2["remaining_text"],
+                "plan_quota_bytes": s2["plan_quota_bytes"],
+                "voucher_quota_bytes": s2["voucher_quota_bytes"],
+                "egress_quota_bytes": s2["egress_quota_bytes"],
+                "egress_used_bytes": s2["egress_used_bytes"],
+                "egress_remaining_bytes": s2["egress_remaining_bytes"],
+                "egress_percent": s2["egress_percent"],
+                "egress_quota_text": s2["egress_quota_text"],
+                "egress_remaining_text": s2["egress_remaining_text"],
+                "plan_covers": bool(s2["plan_quota_bytes"] > 0),
+            }
         return {"ok": True, "data": {
             "series": db.daily_usage(days),
             "summary": services.usage_summary(self.user),
+            "providers": services.user_providers(self.user),
+            "available": services.available_providers(self.user),
+            "per_provider": per_provider,
         }}
 
     # ------------------------------------------------------------------
@@ -2729,9 +2792,10 @@ class App:
         for key in [k for k, v in _QR.items() if now - v.get("created", 0) > 600]:
             _QR.pop(key, None)
 
-    def _check_egress(self, need: int) -> None:
+    def _check_egress(self, need: int, provider: str = "") -> None:
         """Download (NAS→user) quota gate."""
-        limits = services.effective_limits(self.user)
+        prov = "baidu" if provider == "baidu_fnos" else (provider or None)
+        limits = services.effective_limits(self.user, provider=prov)
         quota = int(limits["egress_quota_bytes"] or 0)
         if quota <= 0:
             return
@@ -2755,7 +2819,7 @@ class App:
                 status = 206
         length = max(0, end - start + 1)
         if handler.command != "HEAD":
-            self._check_egress(length)
+            self._check_egress(length, provider=(task.get("provider") or "") if task else "")
         handler.send_response(status)
         handler.send_header("Content-Type", row["mime"] or "application/octet-stream")
         handler.send_header("Content-Length", str(length))
@@ -2768,7 +2832,8 @@ class App:
         handler.end_headers()
         if handler.command == "HEAD":
             return
-        kbps = services.effective_speed(user)
+        prov0 = task.get("provider") or "" if task else ""
+        kbps = services.effective_speed(user, "baidu" if prov0 == "baidu_fnos" else (prov0 or None))
         sent = 0
         started = int(time.time())
         try:

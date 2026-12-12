@@ -17,6 +17,29 @@ from typing import Any
 import db
 
 
+def plan_allows_provider(plan: dict | None, provider: str | None) -> bool:
+    """套餐声明的可用网盘是否包含该网盘；未声明 = 全部网盘。"""
+    if not plan or not provider:
+        return True
+    raw = plan.get("allowed_providers") if hasattr(plan, "get") else None
+    allowed: list[str] = []
+    if isinstance(raw, (list, tuple)):
+        allowed = [str(x) for x in raw]
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            import json
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                allowed = [str(x) for x in parsed]
+        except Exception:
+            allowed = []
+    if not allowed:
+        return True
+    if provider == "baidu_fnos":
+        provider = "baidu"
+    return provider in allowed or ("baidu_fnos" in allowed and provider == "baidu")
+
+
 def _plan_cycle_days(user: dict, plan: dict | None) -> int:
     """-1 = 一次性（不重置）, 0 = 跟随用户周期, N = 每 N 天。"""
     try:
@@ -88,9 +111,10 @@ def voucher_state(user_id: int) -> dict[str, Any]:
             "remaining": max(0, total - used)}
 
 
-def plan_state(user: dict, plan: dict | None) -> dict[str, Any]:
-    quota = int((plan or {}).get("quota_bytes") or 0)
-    if not quota:
+def plan_state(user: dict, plan: dict | None, provider: str | None = None) -> dict[str, Any]:
+    covers = plan_allows_provider(plan, provider)
+    quota = int((plan or {}).get("quota_bytes") or 0) if covers else 0
+    if covers and not quota:
         quota = int(user.get("plan_quota_bytes") or 0)
     start = plan_window(user, plan)
     used = _sum("SELECT COALESCE(SUM(plan_bytes),0) FROM usage_charges WHERE user_id=? AND at>=?",
@@ -108,18 +132,19 @@ def base_state(user: dict) -> dict[str, Any]:
     return {"used": max(0, ledger - charged), "window_start": cycle_start}
 
 
-def state(user: dict, plan: dict | None) -> dict[str, Any]:
+def state(user: dict, plan: dict | None, provider: str | None = None) -> dict[str, Any]:
     vouchers = voucher_state(user["id"])
-    plan_info = plan_state(user, plan)
+    plan_info = plan_state(user, plan, provider)
     base = base_state(user)
     return {"vouchers": vouchers, "plan": plan_info, "base": base}
 
 
-def split(user: dict, plan: dict | None, total: int) -> tuple[int, int]:
+def split(user: dict, plan: dict | None, total: int,
+          provider: str | None = None) -> tuple[int, int]:
     """Decide how much of ``total`` goes to vouchers and to the plan."""
     total = max(0, int(total))
     now = int(time.time())
-    st = state(user, plan)
+    st = state(user, plan, provider)
     take_v = min(total, st["vouchers"]["remaining"])
     left = total - take_v
     take_p = min(left, st["plan"]["remaining"]) if st["plan"]["quota"] else 0

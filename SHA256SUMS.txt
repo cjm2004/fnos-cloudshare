@@ -1,18 +1,18 @@
-# 云盘共享 1.15.0 · 文件校验（sha256）
-# 生成时间：2026-12-12 21:57:29
+# 云盘共享 1.15.1 · 文件校验（sha256）
+# 生成时间：2026-12-12 22:04:05
 
 ce679e78b99cc17cba8255e085a58ba1d90fadc38e681785482d968ada620c0d  ./.gitignore
-8c811c4eb9c8f64cfbbac96bb964a2c28cb60153c0f312d3a4bab0014171bbd4  ./CHANGELOG.md
+ee0856fa3aa89e393e1b53684e5e300074fe497065d91a8c4d322255b9e3145a  ./CHANGELOG.md
 6fb9a95d64c56024207f240a6ed14896da32a466646837c7749603ab8b8d94a6  ./ICON.PNG
 d8d6600bd0bfc3f6bf161f0dd3c72dff49b76a5549435cd65c3917457c3797eb  ./ICON_256.PNG
 2089cdad12eecce4b3991959931312e84870d4a0102060996f2a02304dd3868d  ./README.md
-d5b1f46669d1cff3be556b1656732c8777ad8ad3f3d05459cfb11dadb1f17d19  ./VERSION
-eb2cf6d3edd1bd5dd37e0690c5f79bd34cc5fdd7fec481788ed6b8dd8712aa92  ./app/server/charges.py
+3a1d1ce0e8ef392e0cebe5f16555a12b8c6f035af8996a59992c42f617264050  ./VERSION
+b1fbb92493186cc9e403eaf0364516014bfb34292a3061d579bed0dc693a4ec3  ./app/server/charges.py
 fe8a0eaa0b8d71a7d1cafda9140a1f607f1a67a5d5e0c3ef11d398d426f124af  ./app/server/config.py
 144bd965dd12a7e05cc1e21ccf138549406c1763cd8a5a38f1fdddf5b5ecd264  ./app/server/daily.py
 9b80630a506c0648d9df17195ccf63354367c56c0feaf0a3794dd5cbc7dfc2eb  ./app/server/db.py
 579e2006727b4272d05b5519705ddc32fdf473ed946bddc78bfdc05e15950c0e  ./app/server/grants.py
-c6163a9997ce9505f9e68b8f802bde03148d71f68b3051b93555ec11952a6f5f  ./app/server/httpapi.py
+a9fb2e9371b9cc729d24e441e7c1da182702b49d6ce3f5f769c065130e7c253e  ./app/server/httpapi.py
 294c1ad43e73d99d163d151b595d5937fbc5dd4bd17a4d29929cd52d407f1b75  ./app/server/httpclient.py
 17122a696c7e3f256362374b12c8e7ad42571291c78056b5bf09e87a994f1ebe  ./app/server/legal.py
 fbe8f41e9483b04d63be9909f4d7e45d606459efc7362232fb98ca5ded67f8b5  ./app/server/mailer.py
@@ -30,17 +30,17 @@ af5b81fbbcbd09d798fd6698af1d1abff6d6c748e009e42f6de5f1da2e35fc7a  ./app/server/p
 344bb0aee0fce44acd4f3c7f54756856c36aa711c4b3cc00c61ca82de73260ab  ./app/server/providers/webdav.py
 3f59bb1256db0d201c73bc155f7da1d2de3a61fd1d533c2416eca3d1dbe5d067  ./app/server/ratelimit.py
 b27e6219c59d7364cf405d2075336abac8b8a24ebc2cd31a5de9128ebabbd7fd  ./app/server/security.py
-ffee54e44fbc136ef0a33f6a0076fe7ce7db77b91ba8e3b843d023a5eb9b1ba3  ./app/server/services.py
+788c56cad514253535df8bc0270ed84993c662df24312d9d2ef0643d0af8c1a7  ./app/server/services.py
 93365951d39f153806c0f4f900eb22ddb862c2c9437b74018249ea5180d9f948  ./app/server/updater.py
 eba015ebbdcd246a6caaebdca625e1a0fc0b53baed55a9d9f8751b470e5a9c3e  ./app/server/updater_bridge_funcs.txt
 ba797520d70d2063319d49d9dcbd8a25cb3df33a875ee3849145274961885045  ./app/server/updater_bridge_route.txt
 e787fa9d293288df218d136d2a56e136c4e54db9bb0a197c0b3b58017ded20ed  ./app/server/util.py
 d5153f0e2d34629fde754a721340eae71cb2ee3017766b995e6920996afe53b8  ./app/server/wallet.py
-af3c00c8a6674f6075a136635e17c92f747df8d39828dc5e8e043a0b216266bb  ./app/server/worker.py
+6f705bf5bafe166c910eaa3b44f59611a9573e250396e653f37eb47e3a9dfa7d  ./app/server/worker.py
 f7abf713eb183e5e5a3b1c62268ce766d089d96d277ce74fbd8e0d28ed36a8cc  ./app/server/zipstream.py
 50ae1afd3facdd07e6a25b4edf69482a46276b5fb1d6703d856548f187ec5d74  ./app/ui/THIRD-PARTY.md
-7471bdb1563fada8aaf8b3f629abf762dbdfc9c9ae7b81d8d1c60511191823ef  ./app/ui/app.css
-885e114d4700142a6f2fa3e276f91439316735dc94bdc58b342ef75cc7c60ee2  ./app/ui/app.js
+90e25cd73dad59d63c1b6c8eb9178b4131926641fe26c4e7d57b3eb08419f5c6  ./app/ui/app.css
+87d869058136c61548560b1a7b86e4b8b70628b272b92d49ea86a64309291fdc  ./app/ui/app.js
 f2c23cca917afe969e705bb3a6be436c44a869a176f1bd6e03743640bda87b45  ./app/ui/config
 6ba1fcee131e7f95d7d1cf7c1b37c5428fd06986c40c7e0d51a9bcf3b62fe00e  ./app/ui/favicon.ico
 fa7ed78112acf8af2a31cca2c03ecc2096efbe3cc96421e2f99a7a8b6582f221  ./app/ui/icon-192.png
@@ -68,7 +68,7 @@ e8d5f15a4a6c4fb313b00c31fc76c9b773eb1b85d52da43286d0aca0df5c1e47  ./cmd/uninstal
 ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356  ./config/resource
 c484e95bc0934c31c51f527c3fcfd04d1654ce1957dc4c3e13c4d0deb7a2ffae  ./docs/screenshots/mobile-chart.png
 1681a02702be7d98e44d504013dfd9ff57374df7855c45b3271fd5b23945b0c1  ./docs/screenshots/mobile-detail.png
-56b9f8cc2171cb1417eb9320b536d47b6fae825e33730cf4a5eabd9b4c9bcc6c  ./manifest
+879fcbcdaf07c8cbd244d613729672d84eb4c1eb2944ca7f40892bc2a1f4f588  ./manifest
 2eadff39b7592c17ce934557c2033fb03bc3698637fb481855b63df6da2da731  ./updater-integration/README.md
 8b916e750ca41284a72976d73836d44b3222f35121c0836d7d2bc3c3ba592fb2  ./updater-integration/fnos-update-manager-main.py
 8728823dbb6f44f4c41310346cbe7647df5ef569b82d564e8f4a39567393f1e8  ./updater-integration/ui/index.html

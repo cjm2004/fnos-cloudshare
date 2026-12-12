@@ -131,11 +131,14 @@ def egress_vouchers(user_id: int) -> list[dict[str, Any]]:
     return out
 
 
-def egress_state(user: dict, plan_row: dict | None) -> dict[str, Any]:
+def egress_state(user: dict, plan_row: dict | None, provider: str | None = None) -> dict[str, Any]:
     """Egress (NAS→user) buckets: 套餐 first, then 个人基础."""
     now = int(time.time())
     base_q = int(user.get("egress_bytes") or 0)
     plan_q = int((plan_row or {}).get("egress_bytes") or 0)
+    if provider and not charges.plan_allows_provider(plan_row, provider):
+        # 套餐限定了网盘：其它网盘的下载不占用套餐的下载额度
+        plan_q = 0
     active = plan_active(user)
     if not active:
         plan_q = 0
@@ -206,7 +209,7 @@ def egress_state(user: dict, plan_row: dict | None) -> dict[str, Any]:
     }
 
 
-def effective_limits(user: dict) -> dict[str, Any]:
+def effective_limits(user: dict, provider: str | None = None) -> dict[str, Any]:
     """Combine base limits, plan grant and active vouchers.
 
     Ingress quota is charged 券 → 套餐 → 基础 (see ``charges``).  Speed,
@@ -221,7 +224,7 @@ def effective_limits(user: dict) -> dict[str, Any]:
     providers = json_field(user.get("allowed_providers"), [])
     active = plan_active(user)
     plan_row = _plan_row(int(user["plan_id"])) if active else None
-    st = charges.state(user, plan_row)
+    st = charges.state(user, plan_row, provider)
     vouchers = st["vouchers"]["items"]
     voucher_total = st["vouchers"]["total"]
     voucher_used = st["vouchers"]["used"]
@@ -246,7 +249,7 @@ def effective_limits(user: dict) -> dict[str, Any]:
     else:
         quota = voucher_total + plan_quota + base_quota
         remaining = voucher_remaining + plan_remaining + base_remaining
-    eg = egress_state(user, plan_row)
+    eg = egress_state(user, plan_row, provider)
     egress_quota = eg["quota"]
     egress_remaining = eg["remaining"]
     egress_used = eg["used"]
@@ -304,8 +307,8 @@ def effective_limits(user: dict) -> dict[str, Any]:
     }
 
 
-def usage_summary(user: dict) -> dict[str, Any]:
-    limits = effective_limits(user)
+def usage_summary(user: dict, provider: str | None = None) -> dict[str, Any]:
+    limits = effective_limits(user, provider)
     quota = int(limits["quota_bytes"] or 0)
     used = int(limits["used_bytes"] or 0)
     reserved = db.reserved_bytes(user["id"])
@@ -532,9 +535,12 @@ class _Throttle:
 THROTTLE = _Throttle()
 
 
-def effective_speed(user: dict) -> int:
-    """User speed (base vs plan, faster wins) further capped by the global cap."""
-    speeds = [int(effective_limits(user)["speed_kbps"] or 0),
+def effective_speed(user: dict, provider: str | None = None) -> int:
+    """User speed (base vs plan, faster wins) further capped by the global cap.
+
+    套餐限定了网盘时，只有该网盘的下载才享受套餐速度。
+    """
+    speeds = [int(effective_limits(user, provider)["speed_kbps"] or 0),
               int(db.get_setting("global_speed_kbps", 0) or 0)]
     speeds = [s for s in speeds if s > 0]
     return min(speeds) if speeds else 0
