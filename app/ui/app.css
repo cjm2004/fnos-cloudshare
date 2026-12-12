@@ -788,7 +788,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%);
     box-shadow: 0 24px 60px -24px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.12);
     justify-content: space-around; align-items: center; overflow: visible;
-    touch-action: pan-y;
+    touch-action: none;
   }
   [data-theme="light"] .mobile-nav { background: rgba(255,255,255,.62); border-color: rgba(255,255,255,.9); }
   .mobile-nav a { display: flex; flex-direction: column; align-items: center; gap: 3px; color: var(--muted); font-size: 9px; padding: 6px 9px; border-radius: 11px; min-width: 48px; }
@@ -1079,60 +1079,48 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 
 /* ================= 底栏：玻璃 + 水珠 ================= */
 .mobile-nav .dock-drop {
-  position: absolute; top: 50%; left: 0; height: 42px; border-radius: 16px 16px 14px 14px;
-  transform: translateY(-50%); pointer-events: none; z-index: 0;
-  background: radial-gradient(120% 120% at 30% 18%, rgba(94,234,212,.72), rgba(20,184,166,.46) 62%, rgba(13,148,136,.3));
-  border: 1px solid rgba(255,255,255,.42);
-  box-shadow: 0 8px 22px -8px rgba(45,212,191,.6), inset 0 1px 3px rgba(255,255,255,.65),
-              inset 0 -3px 8px rgba(0,0,0,.14);
-  opacity: 1; transition: left .34s cubic-bezier(.34,1.32,.64,1), width .34s ease, opacity .2s ease;
+  position: absolute; top: 50%; left: 0; height: 44px; width: 48px;
+  transform: translate(-50%, -50%); pointer-events: none; z-index: 0;
+  border-radius: 45% 45% 42% 42% / 48% 48% 40% 40%;
+  background:
+    radial-gradient(90% 70% at 34% 18%, rgba(230,255,252,.95) 0%, rgba(150,248,232,.75) 34%, rgba(45,212,191,.42) 68%, rgba(13,148,136,.30) 100%);
+  box-shadow:
+    0 10px 22px -10px rgba(20,184,166,.85),
+    0 2px 6px rgba(13,148,136,.25),
+    inset 0 2px 5px rgba(255,255,255,.85),
+    inset 0 -4px 10px rgba(13,148,136,.32);
+  border: 1px solid rgba(255,255,255,.6);
+  opacity: 1;
+  transition: left .32s cubic-bezier(.34,1.28,.64,1), width .32s ease, opacity .2s ease, transform .18s ease;
 }
-/* 水珠形态：底部圆润下拉，像要滴落的水滴 */
-.mobile-nav .dock-drop::after {
-  content: ''; position: absolute; left: 50%; bottom: -6px; width: 12px; height: 12px;
-  background: inherit; border-radius: 50%; transform: translateX(-50%);
-  filter: blur(.3px);
+/* 水珠高光：顶部偏左的一点反光 */
+.mobile-nav .dock-drop::before {
+  content: ''; position: absolute; left: 22%; top: 12%; width: 42%; height: 34%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255,255,255,.95), rgba(255,255,255,0));
+  filter: blur(.4px);
 }
-.mobile-nav .dock-drop.is-dragging { opacity: 1; transition: left .12s linear, width .12s linear, opacity .12s ease; }
-.mobile-nav .dock-item { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center;
-  gap: 3px; color: var(--muted); font-size: 9px; padding: 6px 9px; border-radius: 14px; min-width: 48px;
-  text-decoration: none; transition: color .2s ease, transform .2s ease; }
-.mobile-nav .dock-item svg { width: 19px; height: 19px; transition: transform .2s ease; }
-.mobile-nav .dock-item.active { color: var(--accent); font-weight: 700; }
-.mobile-nav .dock-item.dock-hover { color: var(--accent); }
-[data-theme="light"] .mobile-nav .dock-drop { background: radial-gradient(120% 120% at 30% 18%, rgba(45,212,191,.5), rgba(20,184,166,.28) 62%, rgba(13,148,136,.16)); }
-[data-theme="light"] .mobile-nav .dock-item.dock-hover { color: #0f766e; }
-.mobile-nav .dock-item.dock-hover svg { transform: scale(1.12); }
-.mobile-nav .dock-item .nav-badge { position: absolute; top: 2px; right: 6px; }
-.mobile-nav .dock-item .nav-dot { position: absolute; top: 5px; right: 8px; width: 6px; height: 6px;
-  border-radius: 50%; background: var(--rose); }
+/* 拖动时水珠略微鼓起 */
+.mobile-nav .dock-drop.is-dragging { transform: translate(-50%, -50%) scale(1.08); transition: none; }
 
-/* 平面模式（关闭玻璃特效） */
-body.glass-off .mobile-nav,
-body.glass-off .mobile-top {
-  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
-  box-shadow: none !important;
-}
-body.glass-off .mobile-nav { background: var(--panel) !important; border-color: var(--line-strong) !important; }
-body.glass-off .mobile-nav .dock-drop { opacity: 0 !important; }
-body.glass-off .mobile-nav .dock-item.active { background: var(--accent-soft); }
-body.glass-off .mobile-top { background: var(--panel) !important; }
+/* 水珠即时跟随（无补间） */
+.mobile-nav .dock-drop.no-anim { transition: none !important; }
+.mobile-nav.is-dragging .dock-item { transition: color .12s ease; }
 
-/* 顶栏玻璃 */
-.mobile-top { -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); }
+/* ================= 移动端点击反馈清理（去掉方框闪烁） ================= */
+html, body { -webkit-tap-highlight-color: rgba(0,0,0,0); }
+*, *::before, *::after { -webkit-tap-highlight-color: rgba(0,0,0,0); }
+button, a, label, input, select, textarea,
+.btn, .icon-btn, .nav-item, .dock-item, .pay-channel, .check, .dock-drop {
+  -webkit-tap-highlight-color: rgba(0,0,0,0) !important;
+  -webkit-touch-callout: none;
+}
+button:focus, a:focus, .btn:focus, .icon-btn:focus, .dock-item:focus { outline: none !important; }
+button:focus-visible, a:focus-visible, .btn:focus-visible, .icon-btn:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
 
-/* 概览页右下角悬浮提交按钮（图层最高） */
-.fab-submit {
-  position: fixed; right: 22px; bottom: 26px; z-index: 90;
-  width: 58px; height: 58px; border-radius: 50%; border: 0; cursor: pointer;
-  display: grid; place-items: center; color: #fff;
-  background: linear-gradient(145deg, #4f9cf9, #1d6ff2);
-  box-shadow: 0 12px 28px -8px rgba(29, 111, 242, .65), 0 2px 6px rgba(0, 0, 0, .18);
-  transition: transform .16s ease, box-shadow .16s ease;
-}
-.fab-submit svg { width: 26px; height: 26px; stroke-width: 2.4; }
-.fab-submit:hover { transform: translateY(-2px) scale(1.03); box-shadow: 0 16px 34px -8px rgba(29, 111, 242, .7); }
-.fab-submit:active { transform: scale(.96); }
-@media (max-width: 1080px) {
-  .fab-submit { right: 18px; bottom: calc(96px + env(safe-area-inset-bottom)); }
-}
+/* 玻璃模式下项目自身不着色（避免与选中的水珠叠出一块方底） */
+.mobile-nav.is-glass .dock-item,
+.mobile-nav.is-glass .dock-item.active,
+.mobile-nav.is-glass a { background: transparent !important; }

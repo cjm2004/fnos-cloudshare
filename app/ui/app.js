@@ -691,24 +691,39 @@ function bindDockDrag() {
   const items = Array.from(dock.querySelectorAll('.dock-item'));
   const drop = $('#dock-drop');
   if (!items.length || !drop) return;
-  const center = (el) => el.offsetLeft + el.offsetWidth / 2;
-  const place = (el, animate = true) => {
-    drop.style.transition = animate ? 'left .34s cubic-bezier(.34,1.32,.64,1), width .34s ease' : 'none';
-    drop.style.left = `${center(el)}px`;
-    drop.style.width = `${Math.max(46, el.offsetWidth - 10)}px`;
+
+  const centerOf = (el) => {
+    // 相对 dock 内容盒的中心（扣除 dock padding）
+    const dockRect = dock.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return (r.left + r.width / 2) - dockRect.left;
   };
+  const widthOf = (el) => Math.max(40, el.getBoundingClientRect().width - 6);
+
+  let placed = false;
+  const place = (el, animate = true) => {
+    drop.style.transition = animate ? '' : 'none';
+    if (!animate) drop.classList.add('no-anim');
+    drop.style.left = `${centerOf(el)}px`;
+    drop.style.width = `${widthOf(el)}px`;
+    if (!animate) requestAnimationFrame(() => drop.classList.remove('no-anim'));
+    placed = true;
+  };
+
   const activeEl = dock.querySelector('.dock-item.active') || items[0];
   requestAnimationFrame(() => place(activeEl, false));
 
   let dragging = false;
   let startX = 0;
-  let hoverIndex = -1;
-  const nearest = (clientX) => {
-    let best = 0;
+  let currentIndex = items.indexOf(activeEl);
+  let hoverIndex = currentIndex;
+
+  const nearestIndex = (clientX) => {
+    let best = currentIndex;
     let bestDist = Infinity;
     items.forEach((el, i) => {
-      const rect = el.getBoundingClientRect();
-      const d = Math.abs(clientX - (rect.left + rect.width / 2));
+      const r = el.getBoundingClientRect();
+      const d = Math.abs(clientX - (r.left + r.width / 2));
       if (d < bestDist) { bestDist = d; best = i; }
     });
     return best;
@@ -717,62 +732,68 @@ function bindDockDrag() {
     if (idx === hoverIndex) return;
     hoverIndex = idx;
     items.forEach((el, i) => el.classList.toggle('dock-hover', i === idx));
-    if (idx >= 0) place(items[idx], true);
+    place(items[idx], false);   // 拖动时实时跟手，不做补间
   };
-  const onMove = (ev) => {
-    if (!dragging) return;
-    const x = ev.touches ? ev.touches[0].clientX : ev.clientX;
-    highlight(nearest(x));
-    if (Math.abs(x - startX) > 8) {
-      drop.classList.add('is-dragging');
-      if (ev.cancelable) ev.preventDefault();
-    }
+
+  const begin = (x) => {
+    dragging = true;
+    startX = x;
+    dock.classList.add('is-dragging');
+    drop.classList.add('is-dragging');
   };
-  const finish = (ev, canceled) => {
+  const move = (x, ev) => {
     if (!dragging) return;
+    highlight(nearestIndex(x));
+    if (ev && Math.abs(x - startX) > 6 && ev.cancelable) ev.preventDefault();
+  };
+  const end = (x, canceled) => {
+    if (!dragging) return;
+    const idx = canceled ? currentIndex : nearestIndex(x);
     dragging = false;
     dock.classList.remove('is-dragging');
     drop.classList.remove('is-dragging');
-    const x = ev.changedTouches ? ev.changedTouches[0].clientX : (ev.clientX || startX);
-    const idx = canceled ? items.indexOf(activeEl) : nearest(x);
-    const target = items[Math.max(0, idx)];
     items.forEach((el) => el.classList.remove('dock-hover'));
+    const target = items[Math.max(0, Math.min(items.length - 1, idx))];
+    hoverIndex = idx;
     if (target) {
       place(target, true);
       const route = target.dataset.dockRoute;
-      if (route && !canceled && route !== state.route) location.hash = '#/' + route;
+      if (!canceled && route && route !== state.route) location.hash = '#/' + route;
     }
-    hoverIndex = -1;
   };
+
   dock.addEventListener('touchstart', (ev) => {
     if (ev.touches.length !== 1) return;
-    dragging = true; startX = ev.touches[0].clientX;
-    dock.classList.add('is-dragging');
+    begin(ev.touches[0].clientX);
   }, { passive: true });
-  dock.addEventListener('touchmove', onMove, { passive: false });
-  dock.addEventListener('touchend', (ev) => finish(ev, false));
-  dock.addEventListener('touchcancel', (ev) => finish(ev, true));
+  dock.addEventListener('touchmove', (ev) => {
+    if (!dragging || !ev.touches.length) return;
+    move(ev.touches[0].clientX, ev);
+  }, { passive: false });
+  dock.addEventListener('touchend', (ev) => {
+    const t = ev.changedTouches && ev.changedTouches[0];
+    end(t ? t.clientX : startX, false);
+  });
+  dock.addEventListener('touchcancel', () => end(startX, true));
+
+  // 鼠标拖拽（桌面调试）
   dock.addEventListener('pointerdown', (ev) => {
-    if (ev.pointerType === 'touch') return; // 触摸已单独处理
-    dragging = true; startX = ev.clientX;
-    dock.classList.add('is-dragging');
+    if (ev.pointerType === 'touch') return;
+    begin(ev.clientX);
     try { dock.setPointerCapture(ev.pointerId); } catch (e) {}
   });
-  dock.addEventListener('pointermove', (ev) => { if (ev.pointerType !== 'touch') onMove(ev); });
-  dock.addEventListener('pointerup', (ev) => { if (ev.pointerType !== 'touch') finish(ev, false); });
-  dock.addEventListener('pointercancel', (ev) => { if (ev.pointerType !== 'touch') finish(ev, true); });
-  // 拖动中拦截点击，避免松手后触发链接默认跳转（点击切换仍保留）
-  let moved = false;
+  dock.addEventListener('pointermove', (ev) => { if (ev.pointerType !== 'touch') move(ev.clientX, ev); });
+  dock.addEventListener('pointerup', (ev) => { if (ev.pointerType !== 'touch') end(ev.clientX, false); });
+  dock.addEventListener('pointercancel', (ev) => { if (ev.pointerType !== 'touch') end(startX, true); });
+
+  // 点击切换：直接跳转（水珠由导航后的重新渲染接管）
   dock.addEventListener('click', (ev) => {
     const a = ev.target.closest('.dock-item');
     if (!a) return;
-    if (moved) { ev.preventDefault(); moved = false; }
     ev.preventDefault();
     const route = a.dataset.dockRoute;
-    if (route) location.hash = '#/' + route;
+    if (route && route !== state.route) location.hash = '#/' + route;
   });
-  dock.addEventListener('touchmove', () => { moved = true; }, { passive: true });
-  window.addEventListener('touchend', () => { setTimeout(() => { moved = false; }, 60); }, { passive: true });
 }
 
 function navLink(n, current) {
