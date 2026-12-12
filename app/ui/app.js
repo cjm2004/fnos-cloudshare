@@ -81,6 +81,7 @@ const ICON_PATHS = {
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4M16 3v4M3.5 9.5h17"/>',
   eye: '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/>',
   play: '<path d="m8 5 11 7-11 7z"/>',
+  chevronUp: '<path d="m6 15 6-6 6 6"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
   chevronRight: '<path d="m9 6 6 6-6 6"/>',
   lock: '<rect x="4.5" y="10" width="15" height="10" rx="2"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/>',
@@ -1123,51 +1124,92 @@ async function renderFiles() {
 function openUiSettingsModal() {
   const me = state.me || {};
   const ui = me.ui || {};
-  const routes = [
-    ['dashboard', '概览'], ['files', '文件'], ['messages', '消息'], ['account', '我的'],
-    ['plans', '套餐'], ['orders', '订单'], ['wallet', '钱包'], ['grants', '我的券'],
+  const ALL = [
+    ['dashboard', '概览'], ['plans', '套餐'], ['files', '文件'], ['account', '我的'],
+    ['messages', '消息'], ['orders', '订单'], ['wallet', '钱包'], ['grants', '我的券'],
     ['checkin', '签到'], ['lottery', '抽奖'],
   ];
-  const chosen = ui.nav || ['dashboard', 'plans', 'files', 'account'];
+  const labelOf = (r) => (ALL.find(([k]) => k === r) || [r, r])[1];
+  let order = (ui.nav && ui.nav.length >= 3 ? ui.nav : ['dashboard', 'plans', 'files', 'account'])
+    .filter((r) => ALL.some(([k]) => k === r));
+
+  const body = `<div class="stack" style="gap:14px">
+    <div class="switch-row">
+      <div><div class="sr-title">玻璃特效</div>
+        <div class="sr-desc">开启后顶栏、底栏与悬浮按钮为毛玻璃质感；关闭则使用平面 2D 样式。</div></div>
+      <label class="switch"><input type="checkbox" id="ui-glass" ${ui.glass !== false ? 'checked' : ''}></label>
+    </div>
+    <div>
+      <div class="row-between" style="margin-bottom:8px">
+        <div><div class="sr-title">底栏显示的项目与顺序</div>
+          <div class="sr-desc">最多 6 个、最少 3 个；用 ↑ ↓ 调整顺序，顺序就是底栏从左到右的顺序。</div></div>
+        <span class="tiny muted" id="ui-nav-count"></span>
+      </div>
+      <div id="ui-nav-current" class="dock-order"></div>
+      <div class="tiny muted" style="margin:12px 0 8px">可添加（点 + 加入底栏）</div>
+      <div id="ui-nav-available" class="row wrap" style="gap:8px"></div>
+    </div>
+  </div>`;
+
   openModal({
     title: '界面与底栏', sub: '只影响你自己的设备',
-    body: `<div class="stack" style="gap:14px">
-      <div class="switch-row">
-        <div><div class="sr-title">玻璃特效</div>
-          <div class="sr-desc">开启后顶栏、底栏与悬浮按钮为毛玻璃质感；关闭则使用平面 2D 样式。</div></div>
-        <label class="switch"><input type="checkbox" id="ui-glass" ${ui.glass !== false ? 'checked' : ''}></label>
-      </div>
-      <div>
-        <div class="row-between" style="margin-bottom:8px">
-          <div><div class="sr-title">底栏显示的项目</div>
-            <div class="sr-desc">最少 3 个、最多 6 个；拖动底栏可滑动切换。</div></div>
-          <span class="tiny muted" id="ui-nav-count"></span>
-        </div>
-        <div class="row wrap" style="gap:8px" id="ui-nav-box">
-          ${routes.map(([r, label]) => `<label class="check"><input type="checkbox" data-ui-nav="${r}" ${chosen.includes(r) ? 'checked' : ''}> ${label}</label>`).join('')}
-        </div>
-      </div>
-    </div>`,
+    body,
     foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" data-act="ui-save" id="ui-save">${icon('check')}保存</button>`,
     onMount(root) {
-      const box = root.querySelector('#ui-nav-box');
-      const syncCount = () => {
-        const boxes = Array.from(box.querySelectorAll('input[data-ui-nav]'));
-        const checked = boxes.filter((x) => x.checked).length;
-        const label = root.querySelector('#ui-nav-count');
-        if (label) label.textContent = `已选 ${checked} / 6`;
-        boxes.forEach((x) => { x.disabled = !x.checked && checked >= 6; });
+      const cur = root.querySelector('#ui-nav-current');
+      const avail = root.querySelector('#ui-nav-available');
+      const countEl = root.querySelector('#ui-nav-count');
+
+      const render = () => {
+        countEl.textContent = `已选 ${order.length} / 6`;
+        cur.innerHTML = order.map((r, i) => `<div class="dock-order-row" data-row="${r}">
+          <span class="dor-index">${i + 1}</span>
+          <span class="dor-name">${labelOf(r)}</span>
+          <button class="icon-btn dor-btn" data-move="-1" data-r="${r}" ${i === 0 ? 'disabled' : ''} aria-label="上移">${icon('chevronUp')}</button>
+          <button class="icon-btn dor-btn" data-move="1" data-r="${r}" ${i === order.length - 1 ? 'disabled' : ''} aria-label="下移">${icon('chevronDown')}</button>
+          <button class="icon-btn dor-btn dor-del" data-del="${r}" ${order.length <= 3 ? 'disabled' : ''} aria-label="移除">${icon('x')}</button>
+        </div>`).join('');
+        const rest = ALL.map(([k]) => k).filter((r) => !order.includes(r));
+        avail.innerHTML = rest.length
+          ? rest.map((r) => `<button class="btn btn-sm" data-add="${r}" ${order.length >= 6 ? 'disabled' : ''}>${icon('plus')}${labelOf(r)}</button>`).join('')
+          : '<span class="tiny muted">全部项目都已在底栏</span>';
       };
-      box.addEventListener('change', syncCount);
-      syncCount();
+
+      root.addEventListener('click', (ev) => {
+        const mv = ev.target.closest('[data-move]');
+        if (mv) {
+          const r = mv.dataset.r;
+          const i = order.indexOf(r);
+          const j = i + Number(mv.dataset.move);
+          if (i >= 0 && j >= 0 && j < order.length) {
+            [order[i], order[j]] = [order[j], order[i]];
+            render();
+          }
+          return;
+        }
+        const del = ev.target.closest('[data-del]');
+        if (del) {
+          if (order.length <= 3) { toast('底栏至少保留 3 项', 'error'); return; }
+          order = order.filter((x) => x !== del.dataset.del);
+          render();
+          return;
+        }
+        const add = ev.target.closest('[data-add]');
+        if (add) {
+          if (order.length >= 6) { toast('底栏最多 6 项', 'error'); return; }
+          order.push(add.dataset.add);
+          render();
+        }
+      });
+      render();
+
       root.querySelector('#ui-save').addEventListener('click', async () => {
-        const nav = Array.from(box.querySelectorAll('input[data-ui-nav]')).filter((x) => x.checked).map((x) => x.dataset.uiNav);
-        if (nav.length < 3) { toast('底栏至少选择 3 项', 'error'); return; }
+        if (order.length < 3) { toast('底栏至少选择 3 项', 'error'); return; }
         const glass = root.querySelector('#ui-glass').checked;
         const btn = root.querySelector('#ui-save');
         btn.dataset.loading = 'true';
         try {
-          const next = await api('/api/auth/ui', { method: 'PUT', body: { nav, glass } });
+          const next = await api('/api/auth/ui', { method: 'PUT', body: { nav: order, glass } });
           if (state.me) state.me.ui = next;
           toast('界面设置已保存', 'success');
           closeModal();

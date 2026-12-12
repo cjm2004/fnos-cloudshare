@@ -1377,3 +1377,16 @@ body.glass-off .fab-submit { background: linear-gradient(150deg,#5eead4,#14b8a6)
 .logo-img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .account-logo.logo .logo-img, .sc-logo.logo .logo-img { border-radius: inherit; }
 .logo-fallback { font-size: 12px; font-weight: 800; color: #fff; }
+
+/* 底栏顺序编辑器 */
+.dock-order { display: flex; flex-direction: column; gap: 8px; }
+.dock-order-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+  border: 1px solid var(--line-strong); border-radius: 12px; background: var(--panel-2); }
+.dor-index { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 800; flex: none; }
+.dor-name { flex: 1; font-size: 13px; font-weight: 600; }
+.dor-btn { width: 30px; height: 30px; border-radius: 9px; }
+.dor-btn svg { width: 15px; height: 15px; }
+.dor-btn:disabled { opacity: .35; }
+.dor-del { color: var(--rose); }
+#ui-nav-count { white-space: nowrap; flex: none; }

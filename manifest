@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.18.2
+version               = 1.18.3
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.18.2：网盘图标改用真实 logo（百度网盘官方图标；夸克、123 云盘、WebDAV 为品牌色矢量图），不再显示首字。
+changelog             = 1.18.3：底栏项目可排序（界面与底栏里用 ↑↓ 调整，顺序即底栏从左到右），默认 概览-套餐-文件-我的。
