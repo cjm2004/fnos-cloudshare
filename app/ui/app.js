@@ -330,6 +330,15 @@ async function boot() {
     }
   }
   window.addEventListener('hashchange', () => router());
+  // 悬浮提交按钮：点击涟漪
+  document.addEventListener('pointerdown', (ev) => {
+    const fab = ev.target.closest('.fab-submit');
+    if (!fab) return;
+    fab.classList.remove('is-tap');
+    void fab.offsetWidth;
+    fab.classList.add('is-tap');
+    setTimeout(() => fab.classList.remove('is-tap'), 520);
+  }, true);
 }
 
 function setMe(me) {
