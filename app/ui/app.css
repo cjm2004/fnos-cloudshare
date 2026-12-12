@@ -1120,3 +1120,19 @@ body.glass-off .mobile-top { background: var(--panel) !important; }
 
 /* 顶栏玻璃 */
 .mobile-top { -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); }
+
+/* 概览页右下角悬浮提交按钮（图层最高） */
+.fab-submit {
+  position: fixed; right: 22px; bottom: 26px; z-index: 90;
+  width: 58px; height: 58px; border-radius: 50%; border: 0; cursor: pointer;
+  display: grid; place-items: center; color: #fff;
+  background: linear-gradient(145deg, #4f9cf9, #1d6ff2);
+  box-shadow: 0 12px 28px -8px rgba(29, 111, 242, .65), 0 2px 6px rgba(0, 0, 0, .18);
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+.fab-submit svg { width: 26px; height: 26px; stroke-width: 2.4; }
+.fab-submit:hover { transform: translateY(-2px) scale(1.03); box-shadow: 0 16px 34px -8px rgba(29, 111, 242, .7); }
+.fab-submit:active { transform: scale(.96); }
+@media (max-width: 1080px) {
+  .fab-submit { right: 18px; bottom: calc(96px + env(safe-area-inset-bottom)); }
+}

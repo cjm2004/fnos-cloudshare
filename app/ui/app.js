@@ -341,7 +341,7 @@ function setMe(me) {
     plans_enabled: !!me.plans_enabled,
     voucher_count: me.voucher_count || 0,
     voucher_total: me.voucher_total || 0,
-    ui: me.ui || (me.user && me.user.ui) || { nav: ['dashboard', 'files', 'messages', 'account'], glass: true },
+    ui: me.ui || (me.user && me.user.ui) || { nav: ['dashboard', 'plans', 'files', 'account'], glass: true },
     balance_cents: me.balance_cents || 0,
     balance: me.balance || '0.00',
     pending_orders: me.pending_orders || 0,
@@ -635,7 +635,10 @@ function renderShell() {
   const current = state.route;
   const ui = me.ui || {};
   const glassOn = ui.glass !== false;
-  const navRoutes = (ui.nav && ui.nav.length >= 3) ? ui.nav : ['dashboard', 'files', 'messages', 'account'];
+  let navRoutes = (ui.nav && ui.nav.length >= 3) ? ui.nav : ['dashboard', 'plans', 'files', 'account'];
+  // 套餐功能关闭时，把「套餐」换成「消息」，保证底栏始终可用
+  navRoutes = navRoutes.map((r) => (r === 'plans' && !me.plans_enabled) ? 'messages' : r);
+  navRoutes = navRoutes.filter((r, i, arr) => arr.indexOf(r) === i);
   const dockItems = navRoutes.map((r) => ({ route: r, ...navMeta(r) }));
   document.body.classList.toggle('glass-off', !glassOn);
   $('#app').innerHTML = `
@@ -1034,7 +1037,8 @@ async function renderDashboard() {
       ${active.length ? active.map((t) => taskRow(t)).join('') : emptyState('inbox', '当前没有进行中的任务', '粘贴一个分享链接，服务器会在后台自动转存并下载。')}
     </div>
     <div class="section-head mt28"><div class="section-title">${icon('folder')}最近可下载</div><a class="btn btn-ghost btn-sm" href="#/files">查看全部 ${icon('chevronRight')}</a></div>
-    ${ready.length ? `<div class="file-card-grid">${ready.map((t) => fileCard(t)).join('')}</div>` : `<div class="card">${emptyState('archive', '还没有可下载的文件', '任务完成后，文件会先保存在服务器，再出现在这里。')}</div>`}`;
+    ${ready.length ? `<div class="file-card-grid">${ready.map((t) => fileCard(t)).join('')}</div>` : `<div class="card">${emptyState('archive', '还没有可下载的文件', '任务完成后，文件会先保存在服务器，再出现在这里。')}</div>`}
+    <button class="fab-submit" data-act="open-submit" aria-label="提交分享链接" title="提交分享链接">${icon('plus')}</button>`;
   startLive();
 }
 

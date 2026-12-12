@@ -495,7 +495,7 @@ def encrypt_config(config: dict[str, Any]) -> str:
 
 NAV_ROUTES = ("dashboard", "files", "messages", "account", "plans", "orders",
               "wallet", "grants", "checkin", "lottery")
-DEFAULT_NAV = ["dashboard", "files", "messages", "account"]
+DEFAULT_NAV = ["dashboard", "plans", "files", "account"]
 
 
 def ui_prefs(user: dict) -> dict[str, Any]:
