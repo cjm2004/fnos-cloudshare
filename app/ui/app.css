@@ -1368,3 +1368,12 @@ body.glass-off .fab-submit { background: linear-gradient(150deg,#5eead4,#14b8a6)
 :root:not([data-theme="light"]) .mobile-nav::after { opacity: .10; }
 [data-theme="dark"] .mobile-top::before,
 :root:not([data-theme="light"]) .mobile-top::before { opacity: .6; }
+
+/* 网盘 logo 图标（替代首字头像） */
+.account-logo.logo, .sc-logo.logo, .task-icon.logo, .pc-logo.logo {
+  background: transparent !important; overflow: hidden; padding: 0 !important;
+  border-radius: 9px; display: grid; place-items: center;
+}
+.logo-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.account-logo.logo .logo-img, .sc-logo.logo .logo-img { border-radius: inherit; }
+.logo-fallback { font-size: 12px; font-weight: 800; color: #fff; }

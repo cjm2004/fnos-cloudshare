@@ -169,6 +169,15 @@ function providerAccent(p) {
   return { quark: 'color-quark', baidu: 'color-baidu', pan123: 'color-pan123',
     baidu_fnos: 'color-baidu-fnos', webdav: 'color-webdav' }[p] || 'color-webdav';
 }
+function providerLogo(p) {
+  const src = {
+    quark: '/img/quark.svg', baidu: '/img/baidu.png', baidu_fnos: '/img/baidu.png',
+    pan123: '/img/pan123.svg', webdav: '/img/webdav.svg',
+  }[p];
+  if (!src) return `<span class="logo-fallback">${providerLetter(p)}</span>`;
+  return `<img class="logo-img" src="${src}" alt="" loading="lazy">`;
+}
+
 function providerLetter(p) {
   return { quark: 'Q', baidu: 'B', pan123: '1', baidu_fnos: '飞', webdav: 'W' }[p] || '?';
 }
@@ -893,7 +902,7 @@ function taskRow(t, opts = {}) {
   const pct = Math.max(0, Math.min(100, Number(t.progress || 0)));
   const color = t.status === 'failed' ? 'rose' : t.status === 'downloading' ? '' : 'indigo';
   return `<div class="task" data-task-open="${esc(t.id)}">
-    <div class="task-icon ${esc(t.provider)} ${t.status === 'failed' ? 'failed' : ''}">${providerLetter(t.provider)}</div>
+    <div class="task-icon logo ${esc(t.provider)} ${t.status === 'failed' ? 'failed' : ''}">${providerLogo(t.provider)}</div>
     <div class="task-main">
       <div class="task-title">${esc(t.title)}</div>
       <div class="task-meta">${providerBadge(t.provider)}
@@ -968,7 +977,7 @@ async function renderDashboard() {
     if (!d) {
       return `<div class="card prov-card unavailable">
         <div class="row" style="gap:10px;align-items:center">
-          <div class="account-logo ${p}">${providerLetter(p)}</div>
+          <div class="account-logo logo ${p}">${providerLogo(p)}</div>
           <div class="grow"><div class="pc-name">${shortName(p)}</div><div class="tiny muted">${avail ? provDesc(p) : '暂无可用账号'}</div></div>
           <span class="badge badge-rose">未开通</span>
         </div>
@@ -983,7 +992,7 @@ async function renderDashboard() {
     return `<div class="card prov-card ${avail ? '' : 'unavailable'}">
       <div class="row-between" style="align-items:flex-start">
         <div class="row" style="gap:10px;align-items:center">
-          <div class="account-logo ${p}">${providerLetter(p)}</div>
+          <div class="account-logo logo ${p}">${providerLogo(p)}</div>
           <div><div class="pc-name">${shortName(p)}</div>
             <div class="tiny muted">${avail ? provDesc(p) : '未配置账号，暂不可用'}</div></div>
         </div>
@@ -1477,7 +1486,7 @@ async function openQuickSubmitModal(presetProvider) {
     const q = d.quota_bytes ? `转存剩 ${d.remaining_text}` : '转存不限';
     const e = d.egress_quota_bytes ? `下载剩 ${d.egress_remaining_text}` : '下载不限';
     return `<button type="button" class="sub-chip ${p} ${selected === p ? 'active' : ''}" data-sub-prov="${p}">
-      <span class="sc-logo ${p}">${providerLetter(p)}</span>
+      <span class="sc-logo logo ${p}">${providerLogo(p)}</span>
       <span class="sc-body"><b>${labels[p] || providerLabel(p)}</b><small>${q} · ${e}</small></span>
     </button>`;
   };
@@ -1781,7 +1790,7 @@ async function renderAdminOverview() {
         <div class="card-head"><div class="section-title">${icon('server')}网盘账号状态</div><a class="btn btn-ghost btn-sm" href="#/accounts">管理 ${icon('chevronRight')}</a></div>
         <div class="card-body" style="display:flex;flex-direction:column;gap:10px">
           ${(accounts || []).length ? accounts.map((a) => `<div class="row" style="justify-content:space-between">
-            <div class="row" style="gap:10px;min-width:0"><div class="account-logo ${a.type}" style="width:30px;height:30px;border-radius:8px;font-size:11px">${providerLetter(a.type)}</div>
+            <div class="row" style="gap:10px;min-width:0"><div class="account-logo logo ${a.type}" style="width:30px;height:30px;border-radius:8px">${providerLogo(a.type)}</div>
               <div style="min-width:0"><div class="small" style="font-weight:600">${esc(a.name)}</div><div class="tiny muted">${a.type_label}${a.details?.nickname ? ` · ${esc(a.details.nickname)}` : ''}</div></div></div>
             <span class="status-line"><span class="status-dot ${a.status === 'ok' ? 'ok' : a.status === 'error' ? 'error' : 'unknown'}"></span>${a.status === 'ok' ? '正常' : a.status === 'error' ? '异常' : '未知'}</span>
           </div>`).join('') : `<div class="empty" style="padding:20px"><div class="empty-desc">还没有网盘账号</div></div>`}
@@ -1836,7 +1845,7 @@ function accountCard(a) {
   const pct = total ? Math.min(100, (used / total) * 100) : 0;
   return `<div class="card account-card card-hover">
     <div class="account-top">
-      <div class="account-logo ${a.type}">${providerLetter(a.type)}</div>
+      <div class="account-logo logo ${a.type}">${providerLogo(a.type)}</div>
       <div class="grow"><div class="account-name">${esc(a.name)}</div><div class="account-sub">${a.type_label}${d.nickname ? ` · ${esc(d.nickname)}` : ''}${d.vip ? ` · ${esc(d.vip)}` : ''}</div></div>
       <span class="status-line"><span class="status-dot ${a.status === 'ok' ? 'ok' : a.status === 'error' ? 'error' : 'unknown'}"></span>${a.status === 'ok' ? '正常' : a.status === 'error' ? '异常' : '未知'}</span>
     </div>
