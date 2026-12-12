@@ -42,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.15.2"
+API_VERSION = "1.16.0"
 
 
 class ApiError(Exception):
@@ -567,6 +567,17 @@ class App:
     @route("GET", r"/api/auth/me")
     def me(self, ctx):
         return {"ok": True, "data": self._me_payload(self.user)}
+
+    @route("PUT", r"/api/auth/ui")
+    def save_ui(self, ctx):
+        body = ctx["body"] or {}
+        try:
+            prefs = services.save_ui_prefs(self.user["id"], {
+                "nav": body.get("nav"), "glass": body.get("glass")})
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_nav")
+        fresh = self._user_by_id(self.user["id"]) or self.user
+        return {"ok": True, "data": services.ui_prefs(fresh)}
 
     @route("POST", r"/api/auth/password")
     def change_password(self, ctx):

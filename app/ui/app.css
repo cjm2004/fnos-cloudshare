@@ -766,8 +766,13 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .mobile-top {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     margin-bottom: 18px; position: sticky; top: 0; z-index: 30;
-    padding: 6px 2px 10px; background: linear-gradient(180deg, var(--bg) 60%, transparent);
+    padding: 8px 10px; border-radius: 16px;
+    background: rgba(13,21,35,.62); border: 1px solid rgba(255,255,255,.12);
+    -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: 0 10px 30px -18px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.1);
   }
+  [data-theme="light"] .mobile-top { background: rgba(255,255,255,.6); border-color: rgba(255,255,255,.9); }
+  body.glass-off .mobile-top { background: var(--panel) !important; border-color: var(--line) !important; }
   .mobile-brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14px; }
   .mobile-admin-links { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 18px; }
   .mobile-user-action { display: block; margin-top: 7px; }
@@ -778,15 +783,18 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .mobile-actions { display: flex; gap: 4px; }
   .mobile-nav {
     display: flex; position: fixed; left: 12px; right: 12px; bottom: calc(10px + env(safe-area-inset-bottom));
-    z-index: 50; padding: 6px; border-radius: 18px;
-    background: rgba(13,21,35,.9); border: 1px solid var(--line-strong);
-    backdrop-filter: blur(20px); box-shadow: 0 20px 50px -20px rgba(0,0,0,.8);
-    justify-content: space-around; align-items: center;
+    z-index: 50; padding: 6px; border-radius: 20px;
+    background: rgba(13,21,35,.72); border: 1px solid rgba(255,255,255,.14);
+    backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%);
+    box-shadow: 0 24px 60px -24px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.12);
+    justify-content: space-around; align-items: center; overflow: visible;
+    touch-action: pan-y;
   }
-  [data-theme="light"] .mobile-nav { background: rgba(255,255,255,.92); }
+  [data-theme="light"] .mobile-nav { background: rgba(255,255,255,.62); border-color: rgba(255,255,255,.9); }
   .mobile-nav a { display: flex; flex-direction: column; align-items: center; gap: 3px; color: var(--muted); font-size: 9px; padding: 6px 9px; border-radius: 11px; min-width: 48px; }
   .mobile-nav a svg { width: 19px; height: 19px; }
-  .mobile-nav a.active { color: var(--accent); background: var(--accent-soft); }
+  .mobile-nav.is-glass a.active { color: var(--accent); background: transparent; }
+  .mobile-nav.is-flat a.active { color: var(--accent); background: var(--accent-soft); }
   .page-title { font-size: 23px; }
   .quota-card { flex-direction: column; align-items: flex-start; gap: 16px; }
   .quota-card { flex-direction: row; align-items: center; gap: 16px; padding: 18px; }
@@ -1067,3 +1075,48 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .mobile-nav .nav-dot { position: absolute; top: 6px; right: 28%; width: 7px; height: 7px;
   border-radius: 50%; background: var(--rose); }
 .mobile-nav a { position: relative; }
+
+
+/* ================= 底栏：玻璃 + 水珠 ================= */
+.mobile-nav .dock-drop {
+  position: absolute; top: 50%; left: 0; height: 42px; border-radius: 16px 16px 14px 14px;
+  transform: translateY(-50%); pointer-events: none; z-index: 0;
+  background: radial-gradient(120% 120% at 30% 18%, rgba(94,234,212,.72), rgba(20,184,166,.46) 62%, rgba(13,148,136,.3));
+  border: 1px solid rgba(255,255,255,.42);
+  box-shadow: 0 8px 22px -8px rgba(45,212,191,.6), inset 0 1px 3px rgba(255,255,255,.65),
+              inset 0 -3px 8px rgba(0,0,0,.14);
+  opacity: 1; transition: left .34s cubic-bezier(.34,1.32,.64,1), width .34s ease, opacity .2s ease;
+}
+/* 水珠形态：底部圆润下拉，像要滴落的水滴 */
+.mobile-nav .dock-drop::after {
+  content: ''; position: absolute; left: 50%; bottom: -6px; width: 12px; height: 12px;
+  background: inherit; border-radius: 50%; transform: translateX(-50%);
+  filter: blur(.3px);
+}
+.mobile-nav .dock-drop.is-dragging { opacity: 1; transition: left .12s linear, width .12s linear, opacity .12s ease; }
+.mobile-nav .dock-item { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center;
+  gap: 3px; color: var(--muted); font-size: 9px; padding: 6px 9px; border-radius: 14px; min-width: 48px;
+  text-decoration: none; transition: color .2s ease, transform .2s ease; }
+.mobile-nav .dock-item svg { width: 19px; height: 19px; transition: transform .2s ease; }
+.mobile-nav .dock-item.active { color: var(--accent); font-weight: 700; }
+.mobile-nav .dock-item.dock-hover { color: var(--accent); }
+[data-theme="light"] .mobile-nav .dock-drop { background: radial-gradient(120% 120% at 30% 18%, rgba(45,212,191,.5), rgba(20,184,166,.28) 62%, rgba(13,148,136,.16)); }
+[data-theme="light"] .mobile-nav .dock-item.dock-hover { color: #0f766e; }
+.mobile-nav .dock-item.dock-hover svg { transform: scale(1.12); }
+.mobile-nav .dock-item .nav-badge { position: absolute; top: 2px; right: 6px; }
+.mobile-nav .dock-item .nav-dot { position: absolute; top: 5px; right: 8px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--rose); }
+
+/* 平面模式（关闭玻璃特效） */
+body.glass-off .mobile-nav,
+body.glass-off .mobile-top {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+body.glass-off .mobile-nav { background: var(--panel) !important; border-color: var(--line-strong) !important; }
+body.glass-off .mobile-nav .dock-drop { opacity: 0 !important; }
+body.glass-off .mobile-nav .dock-item.active { background: var(--accent-soft); }
+body.glass-off .mobile-top { background: var(--panel) !important; }
+
+/* 顶栏玻璃 */
+.mobile-top { -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%); }

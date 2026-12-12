@@ -341,6 +341,7 @@ function setMe(me) {
     plans_enabled: !!me.plans_enabled,
     voucher_count: me.voucher_count || 0,
     voucher_total: me.voucher_total || 0,
+    ui: me.ui || (me.user && me.user.ui) || { nav: ['dashboard', 'files', 'messages', 'account'], glass: true },
     balance_cents: me.balance_cents || 0,
     balance: me.balance || '0.00',
     pending_orders: me.pending_orders || 0,
@@ -608,6 +609,22 @@ function navItems() {
   return items;
 }
 
+function navMeta(route) {
+  const map = {
+    dashboard: { label: '概览', icon: 'home' },
+    files: { label: '文件', icon: 'folder' },
+    messages: { label: '消息', icon: 'mail' },
+    account: { label: '我的', icon: 'user' },
+    plans: { label: '套餐', icon: 'wallet' },
+    orders: { label: '订单', icon: 'list' },
+    wallet: { label: '钱包', icon: 'creditCard' },
+    grants: { label: '我的券', icon: 'ticket' },
+    checkin: { label: '签到', icon: 'calendar' },
+    lottery: { label: '抽奖', icon: 'gift' },
+  };
+  return map[route] || { label: route, icon: 'home' };
+}
+
 function renderShell() {
   const me = state.me;
   if (!me) { renderAuth(); return; }
@@ -616,6 +633,11 @@ function renderShell() {
   const userNav = adminStart > 0 ? nav.slice(0, adminStart) : nav;
   const adminNav = adminStart > 0 ? nav.slice(adminStart) : [];
   const current = state.route;
+  const ui = me.ui || {};
+  const glassOn = ui.glass !== false;
+  const navRoutes = (ui.nav && ui.nav.length >= 3) ? ui.nav : ['dashboard', 'files', 'messages', 'account'];
+  const dockItems = navRoutes.map((r) => ({ route: r, ...navMeta(r) }));
+  document.body.classList.toggle('glass-off', !glassOn);
   $('#app').innerHTML = `
     <aside class="sidebar">
       <div class="brand">
@@ -647,14 +669,107 @@ function renderShell() {
       </div>
       <div class="content" id="view"></div>
     </div>
-    <nav class="mobile-nav">
-      ${mobileLink({ route: 'dashboard', label: '概览', icon: 'home' }, current)}
-      ${mobileLink({ route: 'files', label: '文件', icon: 'folder' }, current)}
-      ${mobileLink({ route: 'messages', label: '消息', icon: 'mail', badge: me.unread_messages || 0 }, current)}
-      ${mobileLink({ route: 'account', label: '我的', icon: 'user' }, current, me.voucher_count || 0)}
+    <nav class="mobile-nav ${glassOn ? 'is-glass' : 'is-flat'}" id="mobile-dock" style="--dock-count:${dockItems.length}">
+      <span class="dock-drop" id="dock-drop"></span>
+      ${dockItems.map((n, i) => `<a href="#/${n.route}" class="dock-item ${current === n.route ? 'active' : ''}"
+        data-dock-index="${i}" data-dock-route="${n.route}">${icon(n.icon)}<span>${n.label}</span>${
+          n.route === 'messages' && me.unread_messages ? `<em class="nav-badge">${me.unread_messages}</em>` : ''}${
+          n.route === 'account' && me.voucher_count ? '<i class="nav-dot"></i>' : ''}</a>`).join('')}
     </nav>`;
   applyTheme(state.theme);
+  bindDockDrag();
   router();
+}
+
+/* 底栏：水珠跟随手指滑动，松手即切换 */
+function bindDockDrag() {
+  const dock = $('#mobile-dock');
+  if (!dock) return;
+  const items = Array.from(dock.querySelectorAll('.dock-item'));
+  const drop = $('#dock-drop');
+  if (!items.length || !drop) return;
+  const center = (el) => el.offsetLeft + el.offsetWidth / 2;
+  const place = (el, animate = true) => {
+    drop.style.transition = animate ? 'left .34s cubic-bezier(.34,1.32,.64,1), width .34s ease' : 'none';
+    drop.style.left = `${center(el)}px`;
+    drop.style.width = `${Math.max(46, el.offsetWidth - 10)}px`;
+  };
+  const activeEl = dock.querySelector('.dock-item.active') || items[0];
+  requestAnimationFrame(() => place(activeEl, false));
+
+  let dragging = false;
+  let startX = 0;
+  let hoverIndex = -1;
+  const nearest = (clientX) => {
+    let best = 0;
+    let bestDist = Infinity;
+    items.forEach((el, i) => {
+      const rect = el.getBoundingClientRect();
+      const d = Math.abs(clientX - (rect.left + rect.width / 2));
+      if (d < bestDist) { bestDist = d; best = i; }
+    });
+    return best;
+  };
+  const highlight = (idx) => {
+    if (idx === hoverIndex) return;
+    hoverIndex = idx;
+    items.forEach((el, i) => el.classList.toggle('dock-hover', i === idx));
+    if (idx >= 0) place(items[idx], true);
+  };
+  const onMove = (ev) => {
+    if (!dragging) return;
+    const x = ev.touches ? ev.touches[0].clientX : ev.clientX;
+    highlight(nearest(x));
+    if (Math.abs(x - startX) > 8) {
+      drop.classList.add('is-dragging');
+      if (ev.cancelable) ev.preventDefault();
+    }
+  };
+  const finish = (ev, canceled) => {
+    if (!dragging) return;
+    dragging = false;
+    dock.classList.remove('is-dragging');
+    drop.classList.remove('is-dragging');
+    const x = ev.changedTouches ? ev.changedTouches[0].clientX : (ev.clientX || startX);
+    const idx = canceled ? items.indexOf(activeEl) : nearest(x);
+    const target = items[Math.max(0, idx)];
+    items.forEach((el) => el.classList.remove('dock-hover'));
+    if (target) {
+      place(target, true);
+      const route = target.dataset.dockRoute;
+      if (route && !canceled && route !== state.route) location.hash = '#/' + route;
+    }
+    hoverIndex = -1;
+  };
+  dock.addEventListener('touchstart', (ev) => {
+    if (ev.touches.length !== 1) return;
+    dragging = true; startX = ev.touches[0].clientX;
+    dock.classList.add('is-dragging');
+  }, { passive: true });
+  dock.addEventListener('touchmove', onMove, { passive: false });
+  dock.addEventListener('touchend', (ev) => finish(ev, false));
+  dock.addEventListener('touchcancel', (ev) => finish(ev, true));
+  dock.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'touch') return; // 触摸已单独处理
+    dragging = true; startX = ev.clientX;
+    dock.classList.add('is-dragging');
+    try { dock.setPointerCapture(ev.pointerId); } catch (e) {}
+  });
+  dock.addEventListener('pointermove', (ev) => { if (ev.pointerType !== 'touch') onMove(ev); });
+  dock.addEventListener('pointerup', (ev) => { if (ev.pointerType !== 'touch') finish(ev, false); });
+  dock.addEventListener('pointercancel', (ev) => { if (ev.pointerType !== 'touch') finish(ev, true); });
+  // 拖动中拦截点击，避免松手后触发链接默认跳转（点击切换仍保留）
+  let moved = false;
+  dock.addEventListener('click', (ev) => {
+    const a = ev.target.closest('.dock-item');
+    if (!a) return;
+    if (moved) { ev.preventDefault(); moved = false; }
+    ev.preventDefault();
+    const route = a.dataset.dockRoute;
+    if (route) location.hash = '#/' + route;
+  });
+  dock.addEventListener('touchmove', () => { moved = true; }, { passive: true });
+  window.addEventListener('touchend', () => { setTimeout(() => { moved = false; }, 60); }, { passive: true });
 }
 
 function navLink(n, current) {
@@ -1014,6 +1129,36 @@ function renderAccount() {
         <div class="kv"><span class="k">文件保留</span><span class="v">${u.retention_days || me.retention_days || 7} 天</span></div>
       </div>
     </div>
+    <div class="card mt16">
+      <div class="card-head"><div class="section-title">${icon('settings')}界面与底栏</div>
+        <span class="tiny muted">仅影响你自己的设备</span></div>
+      <div class="card-body stack" style="gap:14px">
+        <div class="switch-row">
+          <div><div class="sr-title">玻璃特效</div>
+            <div class="sr-desc">开启后顶栏与底栏为毛玻璃质感，选中项显示为水珠；关闭则使用平面 2D 样式。</div></div>
+          <label class="switch"><input type="checkbox" id="ui-glass" ${(me.ui?.glass !== false) ? 'checked' : ''}></label>
+        </div>
+        <div>
+          <div class="row-between" style="margin-bottom:8px">
+            <div><div class="sr-title">底栏显示的项目</div>
+              <div class="sr-desc">最少 3 个、最多 6 个；拖动底栏可滑动切换。</div></div>
+            <span class="tiny muted" id="ui-nav-count"></span>
+          </div>
+          <div class="row wrap" style="gap:8px" id="ui-nav-box">
+            ${[
+              ['dashboard', '概览'], ['files', '文件'], ['messages', '消息'], ['account', '我的'],
+              ['plans', '套餐'], ['orders', '订单'], ['wallet', '钱包'], ['grants', '我的券'],
+              ['checkin', '签到'], ['lottery', '抽奖'],
+            ].map(([r, label]) => `<label class="check"><input type="checkbox" data-ui-nav="${r}"
+              ${((me.ui?.nav || []).includes(r)) ? 'checked' : ''}> ${label}</label>`).join('')}
+          </div>
+        </div>
+        <div class="row" style="gap:8px">
+          <button class="btn btn-primary" data-act="ui-save">${icon('check')}保存界面设置</button>
+          <span class="tiny muted">保存后底栏立即生效</span>
+        </div>
+      </div>
+    </div>
     <div class="section-head mt28"><div class="section-title">${icon('grid')}更多功能</div>
       <span class="tiny muted">手机端底栏只保留最常用的 4 个入口，其余都在这里</span></div>
     <div class="acct-links">
@@ -1051,6 +1196,18 @@ function renderAccount() {
         </div>
       </div>
     </div>`;
+  const navBox = $('#ui-nav-box');
+  if (navBox) {
+    const syncCount = () => {
+      const boxes = Array.from(navBox.querySelectorAll('input[data-ui-nav]'));
+      const checked = boxes.filter((x) => x.checked).length;
+      const label = $('#ui-nav-count');
+      if (label) label.textContent = `已选 ${checked} / 6`;
+      boxes.forEach((x) => { x.disabled = !x.checked && checked >= 6; });
+    };
+    navBox.addEventListener('change', syncCount);
+    syncCount();
+  }
   $('#password-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -2463,6 +2620,26 @@ document.addEventListener('click', async (e) => {
       toast('奖项已保存', 'success');
       renderAdminDaily();
     } catch (e) { toast(e.message, 'error'); }
+    return;
+  }
+  const uiSave = e.target.closest('[data-act="ui-save"]');
+  if (uiSave) {
+    e.preventDefault();
+    const box = $('#ui-nav-box');
+    const nav = Array.from(box.querySelectorAll('input[data-ui-nav]')).filter((x) => x.checked)
+      .map((x) => x.dataset.uiNav);
+    if (nav.length < 3) { toast('底栏至少选择 3 项', 'error'); return; }
+    if (nav.length > 6) { toast('底栏最多选择 6 项', 'error'); return; }
+    const glass = $('#ui-glass').checked;
+    uiSave.dataset.loading = 'true';
+    try {
+      const ui = await api('/api/auth/ui', { method: 'PUT', body: { nav, glass } });
+      if (state.me) state.me.ui = ui;
+      toast('界面设置已保存', 'success');
+      renderShell();
+      renderAccount();
+    } catch (err) { toast(err.message, 'error'); }
+    finally { uiSave.dataset.loading = 'false'; }
     return;
   }
   const verifyEmail = e.target.closest('[data-act="verify-email"]');

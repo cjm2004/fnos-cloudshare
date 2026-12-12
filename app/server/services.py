@@ -76,6 +76,7 @@ def public_user(user: dict) -> dict[str, Any]:
         "note": user["note"] or "",
         "email": user.get("email") or "",
         "email_verified": bool(user.get("email_verified")),
+        "ui": ui_prefs(user),
         "plan_id": int(user.get("plan_id") or 0),
         "plan_name": user.get("plan_name") or "",
         "plan_quota_bytes": int(user.get("plan_quota_bytes") or 0),
@@ -490,6 +491,61 @@ def decrypt_config(account: dict) -> dict[str, Any]:
 
 def encrypt_config(config: dict[str, Any]) -> str:
     return sealer().seal(json.dumps(config, ensure_ascii=False).encode("utf-8"))
+
+
+NAV_ROUTES = ("dashboard", "files", "messages", "account", "plans", "orders",
+              "wallet", "grants", "checkin", "lottery")
+DEFAULT_NAV = ["dashboard", "files", "messages", "account"]
+
+
+def ui_prefs(user: dict) -> dict[str, Any]:
+    """用户界面偏好：底部导航项（3~6 个）与玻璃特效开关。"""
+    raw = user.get("ui_prefs") if hasattr(user, "get") else None
+    data: dict[str, Any] = {}
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                data = parsed
+        except Exception:
+            data = {}
+    nav = data.get("nav")
+    if not isinstance(nav, list):
+        nav = list(DEFAULT_NAV)
+    nav = [str(x) for x in nav if str(x) in NAV_ROUTES]
+    # 去重并保证数量在 3~6 之间
+    seen: list[str] = []
+    for r in nav:
+        if r not in seen:
+            seen.append(r)
+    nav = seen[:6]
+    if len(nav) < 3:
+        for r in DEFAULT_NAV + list(NAV_ROUTES):
+            if r not in nav and len(nav) < 3:
+                nav.append(r)
+    glass = data.get("glass")
+    return {"nav": nav, "glass": True if glass is None else bool(glass)}
+
+
+def save_ui_prefs(user_id: int, prefs: dict[str, Any]) -> dict[str, Any]:
+    nav = prefs.get("nav")
+    if isinstance(nav, list):
+        clean = [str(x) for x in nav if str(x) in NAV_ROUTES]
+        dedup: list[str] = []
+        for r in clean:
+            if r not in dedup:
+                dedup.append(r)
+        nav = dedup[:6]
+    else:
+        nav = list(DEFAULT_NAV)
+    if len(nav) < 3:
+        raise ValueError("底栏至少选择 3 项")
+    glass = prefs.get("glass")
+    payload = {"nav": nav, "glass": True if glass is None else bool(glass)}
+    with db.db() as conn:
+        conn.execute("UPDATE users SET ui_prefs=? WHERE id=?",
+                     (json.dumps(payload, ensure_ascii=False), user_id))
+    return payload
 
 
 def user_providers(user: dict) -> list[str]:
