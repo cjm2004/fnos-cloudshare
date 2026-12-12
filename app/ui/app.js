@@ -1017,7 +1017,6 @@ async function renderDashboard() {
       </div>
       <div class="row">
         <button class="icon-btn" data-act="ann-center" aria-label="公告中心" title="公告中心">${icon('bell')}</button>
-        <button class="btn btn-primary" data-act="open-submit">${icon('plus')}提交分享链接</button>
       </div>
     </div>
     ${state.site?.announcement ? `<div class="notice info rise" style="margin-bottom:18px">${icon('info')}<div>${esc(state.site.announcement)}</div></div>` : ''}
@@ -1036,33 +1035,13 @@ async function renderDashboard() {
       <span class="tiny muted">转存＝网盘→服务器；下载＝服务器→你的设备${allowed.length ? `　·　已开通 ${allowed.length} 个` : ''}</span></div>
     <div class="prov-grid">${provCards}</div>
 
-    <div class="mt16">
-      <div class="card quick-submit">
-        <div class="row-between"><div class="section-title">${icon('link')}快速提交</div><span class="tiny muted">自动识别网盘</span></div>
-        <div class="quick-input">
-          <input class="input" id="quick-url" placeholder="${providers.length === 1 && providers[0] === 'webdav' ? '点击「提交链接」选择 WebDAV 文件…' : '粘贴夸克 / 百度 / 123 分享链接…'}" autocomplete="off">
-          <button class="btn btn-primary" data-act="quick-submit">${icon('arrowRight')}<span class="btn-label">开始</span></button>
-        </div>
-        <div class="provider-pills mt12" style="margin-top:10px">
-          ${providers.map((p) => `<span class="pill ${p}"><span class="dot"></span>${providerShort(p)}</span>`).join('')}
-          ${providers.length ? '' : '<span class="tiny muted">暂无可用网盘，请联系管理员</span>'}
-          <span class="tiny muted" style="margin-left:auto">粘贴链接后点「开始」，服务器会先用对应网盘的转存额度下载</span>
-        </div>
-        <div class="quota-chips" style="margin-top:12px">
-          <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
-          <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
-          <span class="badge">${icon('calendar')}${u.retention_days || me.retention_days || 7} 天缓存</span>
-        </div>
-      </div>
-    </div>
-
     <div class="section-head mt28"><div class="section-title">${icon('refresh')}进行中的任务</div><a class="btn btn-ghost btn-sm" href="#/files">全部文件 ${icon('chevronRight')}</a></div>
     <div class="card card-pad" id="live-tasks">
       ${active.length ? active.map((t) => taskRow(t)).join('') : emptyState('inbox', '当前没有进行中的任务', '粘贴一个分享链接，服务器会在后台自动转存并下载。')}
     </div>
     <div class="section-head mt28"><div class="section-title">${icon('folder')}最近可下载</div><a class="btn btn-ghost btn-sm" href="#/files">查看全部 ${icon('chevronRight')}</a></div>
     ${ready.length ? `<div class="file-card-grid">${ready.map((t) => fileCard(t)).join('')}</div>` : `<div class="card">${emptyState('archive', '还没有可下载的文件', '任务完成后，文件会先保存在服务器，再出现在这里。')}</div>`}
-    <button class="fab-submit" data-act="open-submit" aria-label="提交分享链接" title="提交分享链接">${icon('plus')}</button>`;
+    <button class="fab-submit" data-act="quick-open" aria-label="提交分享链接" title="提交链接">${icon('plus')}</button>`;
   startLive();
 }
 
@@ -1481,6 +1460,102 @@ function detectProvider(url) {
   if (/(?:pan|yun)\.baidu\.com/i.test(u)) return 'baidu';
   if (/(?:pan|drive)\.quark\.cn/i.test(u)) return 'quark';
   return '';
+}
+
+/* 悬浮按钮：快速提交（网盘图标 + 各自额度 + 通用链接输入） */
+async function openQuickSubmitModal(presetProvider) {
+  let usage = null;
+  try { usage = await api('/api/usage'); } catch (e) { usage = null; }
+  const providers = (state.me && state.me.providers) || [];
+  const perProv = (usage && usage.per_provider) || {};
+  const labels = { quark: '夸克网盘', baidu: '百度网盘', baidu_fnos: '百度网盘', pan123: '123 云盘', webdav: 'WebDAV' };
+  const real = providers.filter((p) => p !== 'webdav');
+  let selected = presetProvider && providers.includes(presetProvider) ? presetProvider : '';
+
+  const chip = (p) => {
+    const d = perProv[p] || {};
+    const q = d.quota_bytes ? `转存剩 ${d.remaining_text}` : '转存不限';
+    const e = d.egress_quota_bytes ? `下载剩 ${d.egress_remaining_text}` : '下载不限';
+    return `<button type="button" class="sub-chip ${p} ${selected === p ? 'active' : ''}" data-sub-prov="${p}">
+      <span class="sc-logo ${p}">${providerLetter(p)}</span>
+      <span class="sc-body"><b>${labels[p] || providerLabel(p)}</b><small>${q} · ${e}</small></span>
+    </button>`;
+  };
+
+  const body = `<div class="stack" style="gap:14px">
+    <div>
+      <div class="row-between" style="margin-bottom:8px">
+        <div class="section-title" style="font-size:13px">${icon('server')}可用网盘</div>
+        <span class="tiny muted">点图标可指定网盘</span>
+      </div>
+      ${real.length ? `<div class="sub-chips">${real.map(chip).join('')}</div>`
+        : '<div class="tiny muted">暂无可用网盘，请联系管理员开通。</div>'}
+    </div>
+    <div class="field">
+      <label id="sub-url-label">分享链接</label>
+      <input class="input" id="sub-url" placeholder="粘贴分享链接，支持夸克 / 百度 / 123" autocomplete="off">
+      <div class="hint" id="sub-hint">未选择网盘时会自动识别链接类型。</div>
+    </div>
+    <div class="field" id="sub-pass-wrap">
+      <label>提取码 <span class="label-hint">（没有可留空）</span></label>
+      <input class="input" id="sub-pass" placeholder="4 位提取码" autocomplete="off">
+    </div>
+    ${providers.includes('webdav') ? `<div class="hint">要提交 WebDAV 文件，请用左侧「提交链接」并选择一个 WebDAV 文件。</div>` : ''}
+  </div>`;
+
+  openModal({
+    title: '提交下载任务', sub: '服务器会先把文件转存/下载到本机，完成后再提供给你',
+    body,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button>
+      <button class="btn btn-primary" id="sub-go">${icon('arrowRight')}开始下载</button>`,
+    onMount(root) {
+      const urlInput = root.querySelector('#sub-url');
+      const passWrap = root.querySelector('#sub-pass-wrap');
+      const hint = root.querySelector('#sub-hint');
+      const label = root.querySelector('#sub-url-label');
+      const sync = () => {
+        root.querySelectorAll('[data-sub-prov]').forEach((b) => b.classList.toggle('active', b.dataset.subProv === selected));
+        const name = selected ? ({ quark: '夸克网盘', baidu: '百度网盘', baidu_fnos: '百度网盘', pan123: '123 云盘' }[selected] || selected) : '';
+        label.textContent = selected ? `${name}链接` : '分享链接';
+        urlInput.placeholder = selected ? `粘贴${name}分享链接` : '粘贴分享链接，支持夸克 / 百度 / 123';
+        hint.textContent = selected
+          ? `已指定为「${name}」${selected === 'baidu_fnos' ? '（走飞牛 P2P 通道）' : ''}，链接会按该网盘解析。`
+          : '未选择网盘时会自动识别链接类型。';
+        passWrap.style.display = selected === 'webdav' ? 'none' : '';
+      };
+      root.querySelectorAll('[data-sub-prov]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selected = (selected === btn.dataset.subProv) ? '' : btn.dataset.subProv;
+          sync();
+          urlInput.focus();
+        });
+      });
+      sync();
+      urlInput.focus();
+      const go = async () => {
+        const url = urlInput.value.trim();
+        const passcode = root.querySelector('#sub-pass').value.trim();
+        if (!url) { toast('请粘贴分享链接', 'error'); return; }
+        const provider = selected || detectProvider(url);
+        if (!provider) { toast('无法识别链接，请先点选上方的网盘图标', 'error'); return; }
+        if (!providers.includes(provider) && !(provider === 'baidu' && providers.includes('baidu_fnos'))) {
+          toast('你没有使用该网盘的权限', 'error'); return;
+        }
+        const btn = root.querySelector('#sub-go');
+        btn.dataset.loading = 'true';
+        try {
+          await api('/api/tasks', { method: 'POST', body: { provider, url, passcode } });
+          toast('任务已创建，服务器正在后台处理', 'success');
+          closeModal();
+          if (state.route === 'dashboard') renderDashboard();
+          else location.hash = '#/files';
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      };
+      root.querySelector('#sub-go').addEventListener('click', go);
+      urlInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } });
+    },
+  });
 }
 
 async function quickSubmit() {
@@ -2546,6 +2621,7 @@ document.addEventListener('click', async (e) => {
     if (act === 'theme') { e.preventDefault(); toggleTheme(); return; }
     if (act === 'logout') { e.preventDefault(); logout(); return; }
     if (act === 'open-submit') { e.preventDefault(); openSubmitModal(); return; }
+    if (act === 'quick-open') { e.preventDefault(); openQuickSubmitModal(); return; }
     if (act === 'quick-submit') { e.preventDefault(); quickSubmit(); return; }
     if (act === 'admin-refresh') { e.preventDefault(); router(); return; }
     if (act === 'account-add') { e.preventDefault(); openAccountModal(null); return; }

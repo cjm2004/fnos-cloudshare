@@ -1179,3 +1179,21 @@ body.glass-off .fab-submit {
   border-radius: 99px; background: var(--rose); color: #fff; font-size: 9.5px; font-weight: 700;
   display: grid; place-items: center; line-height: 1;
 }
+
+/* 快速提交弹窗：网盘图标 + 各自额度 */
+.sub-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 420px) { .sub-chips { grid-template-columns: 1fr; } }
+.sub-chip { display: flex; align-items: center; gap: 10px; text-align: left; cursor: pointer;
+  padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-strong);
+  background: var(--panel-2); transition: border-color .18s ease, background .18s ease, transform .16s ease; }
+.sub-chip:hover { border-color: var(--accent); }
+.sub-chip.active { border-color: var(--accent); background: var(--accent-soft); }
+.sub-chip:active { transform: scale(.985); }
+.sc-logo { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+  font-size: 12px; font-weight: 800; color: #fff; flex: none; background: var(--accent); }
+.sc-logo.quark { background: linear-gradient(145deg,#7c8cff,#4f60e8); }
+.sc-logo.baidu, .sc-logo.baidu_fnos { background: linear-gradient(145deg,#4f9cf9,#1d6ff2); }
+.sc-logo.pan123 { background: linear-gradient(145deg,#22d3ee,#0891b2); }
+.sc-body { min-width: 0; }
+.sc-body b { display: block; font-size: 13px; }
+.sc-body small { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
