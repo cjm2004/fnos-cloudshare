@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.17.1
+version               = 1.17.2
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.17.1：概览页悬浮提交按钮改为与底栏同款青绿玻璃配色，并加入按下缩回与点击涟漪特效；平面模式下自动切为纯色。
+changelog             = 1.17.2：恢复并修正右下角悬浮按钮（青绿玻璃）；底栏拖动时高亮按滑动过渡移动；顶栏公告左侧新增站内私信入口；「界面与底栏」收进账户页更多功能（弹窗设置），更多功能不再重复底栏已有项/消息/提交链接。

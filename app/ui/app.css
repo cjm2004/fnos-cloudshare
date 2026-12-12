@@ -1171,3 +1171,11 @@ body.glass-off .fab-submit {
 @media (max-width: 1080px) {
   .fab-submit { right: 18px; bottom: calc(96px + env(safe-area-inset-bottom)); }
 }
+
+/* 顶栏私信按钮（公告左侧） */
+.mobile-top .msg-btn { position: relative; }
+.mobile-top .msg-btn .nav-badge {
+  position: absolute; top: -2px; right: -2px; min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 99px; background: var(--rose); color: #fff; font-size: 9.5px; font-weight: 700;
+  display: grid; place-items: center; line-height: 1;
+}

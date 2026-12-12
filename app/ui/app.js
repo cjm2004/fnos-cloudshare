@@ -674,6 +674,8 @@ function renderShell() {
       <div class="mobile-top">
         <div class="mobile-brand"><div class="brand-mark">${LOGO_SVG}</div><span>${esc(state.site?.site_name || '云盘共享')}</span></div>
         <div class="mobile-actions">
+          <button class="icon-btn msg-btn" data-act="open-messages" aria-label="站内私信" title="站内私信">${icon('mail')}${
+            me.unread_messages ? `<em class="nav-badge">${me.unread_messages}</em>` : ''}</button>
           <button class="icon-btn" data-act="ann-center" aria-label="公告中心" title="公告中心">${icon('bell')}</button>
           <button class="icon-btn" data-act="theme" aria-label="切换主题"><span data-theme-icon></span></button>
           <button class="icon-btn" data-act="logout" aria-label="退出登录">${icon('logout')}</button>
@@ -706,7 +708,10 @@ function bindDockDrag() {
   const moveGlow = (el, animate = true) => {
     const dockRect = dock.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    glow.style.transition = animate ? '' : 'none';
+    // animate=true 用弹性过渡（松手/切换），false 用很短的滑动过渡（拖动时可见水珠滑过去）
+    glow.style.transition = animate
+      ? 'transform .42s cubic-bezier(.32,1.22,.58,1), width .42s cubic-bezier(.32,1.22,.58,1)'
+      : 'transform .16s ease-out, width .16s ease-out';
     glow.style.width = `${r.width}px`;
     glow.style.transform = `translateX(${r.left - dockRect.left}px)`;
   };
@@ -1127,9 +1132,89 @@ async function renderFiles() {
 /* ------------------------------------------------------------------ */
 /* account                                                             */
 /* ------------------------------------------------------------------ */
+function openUiSettingsModal() {
+  const me = state.me || {};
+  const ui = me.ui || {};
+  const routes = [
+    ['dashboard', '概览'], ['files', '文件'], ['messages', '消息'], ['account', '我的'],
+    ['plans', '套餐'], ['orders', '订单'], ['wallet', '钱包'], ['grants', '我的券'],
+    ['checkin', '签到'], ['lottery', '抽奖'],
+  ];
+  const chosen = ui.nav || ['dashboard', 'plans', 'files', 'account'];
+  openModal({
+    title: '界面与底栏', sub: '只影响你自己的设备',
+    body: `<div class="stack" style="gap:14px">
+      <div class="switch-row">
+        <div><div class="sr-title">玻璃特效</div>
+          <div class="sr-desc">开启后顶栏、底栏与悬浮按钮为毛玻璃质感；关闭则使用平面 2D 样式。</div></div>
+        <label class="switch"><input type="checkbox" id="ui-glass" ${ui.glass !== false ? 'checked' : ''}></label>
+      </div>
+      <div>
+        <div class="row-between" style="margin-bottom:8px">
+          <div><div class="sr-title">底栏显示的项目</div>
+            <div class="sr-desc">最少 3 个、最多 6 个；拖动底栏可滑动切换。</div></div>
+          <span class="tiny muted" id="ui-nav-count"></span>
+        </div>
+        <div class="row wrap" style="gap:8px" id="ui-nav-box">
+          ${routes.map(([r, label]) => `<label class="check"><input type="checkbox" data-ui-nav="${r}" ${chosen.includes(r) ? 'checked' : ''}> ${label}</label>`).join('')}
+        </div>
+      </div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" data-act="ui-save" id="ui-save">${icon('check')}保存</button>`,
+    onMount(root) {
+      const box = root.querySelector('#ui-nav-box');
+      const syncCount = () => {
+        const boxes = Array.from(box.querySelectorAll('input[data-ui-nav]'));
+        const checked = boxes.filter((x) => x.checked).length;
+        const label = root.querySelector('#ui-nav-count');
+        if (label) label.textContent = `已选 ${checked} / 6`;
+        boxes.forEach((x) => { x.disabled = !x.checked && checked >= 6; });
+      };
+      box.addEventListener('change', syncCount);
+      syncCount();
+      root.querySelector('#ui-save').addEventListener('click', async () => {
+        const nav = Array.from(box.querySelectorAll('input[data-ui-nav]')).filter((x) => x.checked).map((x) => x.dataset.uiNav);
+        if (nav.length < 3) { toast('底栏至少选择 3 项', 'error'); return; }
+        const glass = root.querySelector('#ui-glass').checked;
+        const btn = root.querySelector('#ui-save');
+        btn.dataset.loading = 'true';
+        try {
+          const next = await api('/api/auth/ui', { method: 'PUT', body: { nav, glass } });
+          if (state.me) state.me.ui = next;
+          toast('界面设置已保存', 'success');
+          closeModal();
+          renderShell();
+          if (state.route === 'account') renderAccount();
+        } catch (err) { toast(err.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
 function renderAccount() {
   const me = state.me;
   const u = state.usage || {};
+  // 「更多功能」：排除底栏已有的项、消息与提交链接（消息在顶栏，提交链接有悬浮按钮）
+  const dockRoutes = (me.ui && me.ui.nav && me.ui.nav.length >= 3) ? me.ui.nav : ['dashboard', 'plans', 'files', 'account'];
+  const skip = new Set(['dashboard', 'files', 'account', 'messages', 'admin', ...dockRoutes]);
+  const meta = {
+    plans: ['套餐', '购买 / 续费', 'wallet'],
+    orders: ['我的订单', '支付 / 退款', 'list'],
+    wallet: ['钱包', `余额 ${me.balance || '0.00'} 元`, 'creditCard'],
+    grants: ['我的券', me.voucher_count ? `${me.voucher_count} 张待处理` : '领取 / 使用', 'ticket'],
+    checkin: ['签到', '每日领容量', 'calendar'],
+    lottery: ['抽奖', '每日一次', 'gift'],
+  };
+  const moreLinks = [];
+  navItems().forEach((n) => {
+    if (skip.has(n.route) || !meta[n.route]) return;
+    if (n.route === 'checkin' && !(state.site && state.site.checkin_enabled)) return;
+    if (n.route === 'lottery' && !(state.site && state.site.lottery_enabled)) return;
+    const [label, sub, icn] = meta[n.route];
+    moreLinks.push({ route: n.route, label, sub, icon: icn });
+  });
+  moreLinks.push({ act: 'ui-settings', label: '界面与底栏', sub: '玻璃特效 · 底栏项目', icon: 'settings' });
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">ACCOUNT</div><h1 class="page-title">账户</h1><div class="page-desc">查看配额、修改密码，或切换界面主题。</div></div></div>
     <div class="grid g2">
@@ -1152,47 +1237,10 @@ function renderAccount() {
         <div class="kv"><span class="k">文件保留</span><span class="v">${u.retention_days || me.retention_days || 7} 天</span></div>
       </div>
     </div>
-    <div class="card mt16">
-      <div class="card-head"><div class="section-title">${icon('settings')}界面与底栏</div>
-        <span class="tiny muted">仅影响你自己的设备</span></div>
-      <div class="card-body stack" style="gap:14px">
-        <div class="switch-row">
-          <div><div class="sr-title">玻璃特效</div>
-            <div class="sr-desc">开启后顶栏与底栏为毛玻璃质感，选中项显示为水珠；关闭则使用平面 2D 样式。</div></div>
-          <label class="switch"><input type="checkbox" id="ui-glass" ${(me.ui?.glass !== false) ? 'checked' : ''}></label>
-        </div>
-        <div>
-          <div class="row-between" style="margin-bottom:8px">
-            <div><div class="sr-title">底栏显示的项目</div>
-              <div class="sr-desc">最少 3 个、最多 6 个；拖动底栏可滑动切换。</div></div>
-            <span class="tiny muted" id="ui-nav-count"></span>
-          </div>
-          <div class="row wrap" style="gap:8px" id="ui-nav-box">
-            ${[
-              ['dashboard', '概览'], ['files', '文件'], ['messages', '消息'], ['account', '我的'],
-              ['plans', '套餐'], ['orders', '订单'], ['wallet', '钱包'], ['grants', '我的券'],
-              ['checkin', '签到'], ['lottery', '抽奖'],
-            ].map(([r, label]) => `<label class="check"><input type="checkbox" data-ui-nav="${r}"
-              ${((me.ui?.nav || []).includes(r)) ? 'checked' : ''}> ${label}</label>`).join('')}
-          </div>
-        </div>
-        <div class="row" style="gap:8px">
-          <button class="btn btn-primary" data-act="ui-save">${icon('check')}保存界面设置</button>
-          <span class="tiny muted">保存后底栏立即生效</span>
-        </div>
-      </div>
-    </div>
     <div class="section-head mt28"><div class="section-title">${icon('grid')}更多功能</div>
       <span class="tiny muted">手机端底栏只保留最常用的 4 个入口，其余都在这里</span></div>
     <div class="acct-links">
-      ${me.plans_enabled ? `<a class="card acct-link" href="#/plans">${icon('wallet')}<div><b>套餐</b><small>购买 / 续费</small></div></a>` : ''}
-      ${me.plans_enabled ? `<a class="card acct-link" href="#/orders">${icon('list')}<div><b>我的订单</b><small>支付 / 退款</small></div></a>` : ''}
-      <a class="card acct-link" href="#/wallet">${icon('creditCard')}<div><b>钱包</b><small>余额 ${esc(me.balance || '0.00')} 元</small></div></a>
-      <a class="card acct-link" href="#/grants">${icon('ticket')}<div><b>我的券</b><small>${me.voucher_count ? me.voucher_count + ' 张待处理' : '领取 / 使用'}</small></div></a>
-      ${(state.site && state.site.checkin_enabled) ? `<a class="card acct-link" href="#/checkin">${icon('calendar')}<div><b>签到</b><small>每日领容量</small></div></a>` : ''}
-      ${(state.site && state.site.lottery_enabled) ? `<a class="card acct-link" href="#/lottery">${icon('gift')}<div><b>抽奖</b><small>每日一次</small></div></a>` : ''}
-      <a class="card acct-link" href="#/messages">${icon('mail')}<div><b>消息</b><small>${me.unread_messages ? me.unread_messages + ' 条未读' : '站内私信'}</small></div></a>
-      <a class="card acct-link" data-act="open-submit" href="#">${icon('plus')}<div><b>提交链接</b><small>新建任务</small></div></a>
+      ${moreLinks.map((l) => `<a class="card acct-link" ${l.act ? `data-act="${l.act}" href="#"` : `href="#/${l.route}"`}>${icon(l.icon)}<div><b>${l.label}</b><small>${l.sub}</small></div></a>`).join('')}
     </div>
     <div class="grid g2 mt16">
       <div class="card">
@@ -2645,24 +2693,14 @@ document.addEventListener('click', async (e) => {
     } catch (e) { toast(e.message, 'error'); }
     return;
   }
-  const uiSave = e.target.closest('[data-act="ui-save"]');
-  if (uiSave) {
+  if (e.target.closest('[data-act="open-messages"]')) {
     e.preventDefault();
-    const box = $('#ui-nav-box');
-    const nav = Array.from(box.querySelectorAll('input[data-ui-nav]')).filter((x) => x.checked)
-      .map((x) => x.dataset.uiNav);
-    if (nav.length < 3) { toast('底栏至少选择 3 项', 'error'); return; }
-    if (nav.length > 6) { toast('底栏最多选择 6 项', 'error'); return; }
-    const glass = $('#ui-glass').checked;
-    uiSave.dataset.loading = 'true';
-    try {
-      const ui = await api('/api/auth/ui', { method: 'PUT', body: { nav, glass } });
-      if (state.me) state.me.ui = ui;
-      toast('界面设置已保存', 'success');
-      renderShell();
-      renderAccount();
-    } catch (err) { toast(err.message, 'error'); }
-    finally { uiSave.dataset.loading = 'false'; }
+    location.hash = '#/messages';
+    return;
+  }
+  if (e.target.closest('[data-act="ui-settings"]')) {
+    e.preventDefault();
+    openUiSettingsModal();
     return;
   }
   const verifyEmail = e.target.closest('[data-act="verify-email"]');
