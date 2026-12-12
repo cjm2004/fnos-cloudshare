@@ -16,10 +16,12 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
+import daily
 import db
 import grants
 import legal
 import mailer
+import messages
 import payments
 import plans
 import ratelimit
@@ -40,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.11.3"
+API_VERSION = "1.14.3"
 
 
 class ApiError(Exception):
@@ -354,6 +356,9 @@ class App:
                 "providers": PROVIDER_META,
                 "register_open": settings.get("register_mode") == "open",
                 "email_login_enabled": bool(settings.get("email_login_enabled")),
+                "register_email_verify": bool(settings.get("register_email_verify")),
+                "checkin_enabled": bool(settings.get("checkin_enabled", True)),
+                "lottery_enabled": bool(settings.get("lottery_enabled", True)),
                 "legal_enabled": bool(settings.get("legal_enabled", True)),
                 "legal_version": int(settings.get("legal_version") or 1),
             },
@@ -364,15 +369,21 @@ class App:
         username = str(ctx["body"].get("username") or "").strip()
         password = str(ctx["body"].get("password") or "")
         if not username or not password:
-            raise ApiError("请输入用户名和密码", 400, "bad_credentials")
+            raise ApiError("请输入账号和密码", 400, "bad_credentials")
         key = f"{ctx['ip']}|{username.lower()}"
         wait = limiter.check(key)
         if wait > 0:
             raise ApiError(f"尝试次数过多，请 {int(wait) + 1} 秒后再试", 429, "rate_limited")
         user = self._user_by_name(username)
+        if not user and "@" in username:
+            # 支持用邮箱 + 密码登录
+            with db.db() as conn:
+                row = conn.execute("SELECT * FROM users WHERE email=? COLLATE NOCASE",
+                                   (username,)).fetchone()
+            user = dict(row) if row else None
         if not user or not user["enabled"] or not verify_password(password, user["password_hash"]):
             limiter.fail(key)
-            raise ApiError("用户名或密码错误", 401, "bad_credentials")
+            raise ApiError("账号或密码错误", 401, "bad_credentials")
         limiter.reset(key)
         token = self._new_session(user["id"], ctx["ip"], ctx["ua"])
         with db.db() as conn:
@@ -395,8 +406,8 @@ class App:
     @route("POST", r"/api/auth/email/code", auth=False)
     def email_code(self, ctx):
         settings = db.all_settings()
-        if not settings.get("email_login_enabled"):
-            raise ApiError("本站未开启邮箱验证登录", 403, "email_disabled")
+        if not settings.get("email_login_enabled") and not settings.get("register_email_verify"):
+            raise ApiError("本站未开启邮箱验证", 403, "email_disabled")
         addr = mailer.normalize(ctx["body"].get("email"))
         if not mailer.valid_email(addr):
             raise ApiError("邮箱格式不正确", 400, "bad_email")
@@ -486,9 +497,9 @@ class App:
                 with db.db() as conn:
                     cur = conn.execute(
                         "INSERT INTO users(username,password_hash,role,created_at,email,"
-                        "allowed_providers,quota_bytes,egress_bytes,quota_days,"
+                        "email_verified,allowed_providers,quota_bytes,egress_bytes,quota_days,"
                         "quota_anchor_at,speed_kbps,max_tasks,retention_days,note) "
-                        "VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?,?)",
+                        "VALUES (?,?,'user',?,?,1,?,?,?,?,?,?,?,?,?)",
                         (username, hash_password(secrets.token_urlsafe(24)), now, addr,
                          json.dumps(defaults["allowed_providers"], ensure_ascii=False),
                          int(defaults["quota_bytes"]), int(defaults["egress_bytes"]),
@@ -582,8 +593,31 @@ class App:
         username = str(body.get("username") or "").strip()
         password = str(body.get("password") or "")
         invite_code = str(body.get("invite_code") or "").strip().upper()
+        email = mailer.normalize(body.get("email"))
+        email_code = str(body.get("email_code") or "").strip()
+        require_verify = bool(settings.get("register_email_verify"))
         _validate_username(username)
         _validate_password(password, False)
+        # 邮箱：开启验证则必填并校验验证码；否则只填邮箱（可选）不验证
+        if email and not mailer.valid_email(email):
+            raise ApiError("邮箱格式不正确", 400, "bad_email")
+        if require_verify:
+            if not email:
+                raise ApiError("请填写邮箱", 400, "email_required")
+            if not email_code:
+                raise ApiError("请输入邮箱验证码", 400, "code_required")
+            if not mailer.domain_allowed(settings, email):
+                raise ApiError("该邮箱后缀不在允许名单内", 400, "domain_blocked")
+            ok, message = mailer.verify_code(email, email_code, "login")
+            if not ok:
+                raise ApiError(message or "验证码不正确", 401, "bad_code")
+        # 不验证时只检查格式，不限制后缀（不验证就不发验证码）
+        if email:
+            with db.db() as conn:
+                dup = conn.execute("SELECT 1 FROM users WHERE email=? COLLATE NOCASE",
+                                   (email,)).fetchone()
+            if dup:
+                raise ApiError("该邮箱已被注册", 409, "email_taken")
         preset: dict[str, Any] = {}
         invite = None
         if mode == "invite":
@@ -617,13 +651,13 @@ class App:
                 cur = conn.execute(
                     "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
                     "quota_bytes,egress_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,"
-                    "retention_days,note) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?)",
+                    "retention_days,note,email,email_verified) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?,?,?)",
                     (username, hash_password(password), now,
                      json.dumps(defaults["allowed_providers"], ensure_ascii=False),
                      int(defaults["quota_bytes"]), int(defaults["egress_bytes"]),
                      int(defaults["quota_days"]), now,
                      int(defaults["speed_kbps"]), int(defaults["max_tasks"]),
-                     int(defaults["retention_days"]), ""),
+                     int(defaults["retention_days"]), "", email, 1 if require_verify else 0),
                 )
                 user_id = cur.lastrowid
                 if invite:
@@ -637,6 +671,67 @@ class App:
         self.extra_headers.append(("Set-Cookie", self._session_cookie(token)))
         db.audit("auth.register", username, actor_id=user_id, actor_name=username, ip=ctx["ip"])
         return {"ok": True, "data": self._me_payload(user)}
+
+    @route("POST", r"/api/auth/email/verify-code", auth=False)
+    def email_verify_code(self, ctx):
+        settings = db.all_settings()
+        addr = mailer.normalize(ctx["body"].get("email"))
+        if not mailer.valid_email(addr) or not mailer.domain_allowed(settings, addr):
+            raise ApiError("邮箱格式或后缀不正确", 400, "bad_email")
+        ip_key = ctx.get("ip_key") or ctx.get("ip") or "unknown"
+        window = max(1, int(settings.get("limit_window_minutes") or 60)) * 60
+        if int(settings.get("limit_ip_emails") or 0) > 0 and ratelimit.count("email-ip", ip_key, window) >= int(settings.get("limit_ip_emails") or 0):
+            raise ApiError("该网络获取验证码过于频繁，请稍后再试", 429, "ip_limited")
+        interval = max(30, int(settings.get("email_send_interval") or 60))
+        wait = ratelimit.block("email-interval", addr, interval)
+        if wait > 0:
+            raise ApiError(f"请 {wait} 秒后再获取验证码", 429, "email_cooldown")
+        code = mailer.issue_code(addr, ctx.get("ip") or "", "verify", int(settings.get("email_code_ttl") or 300))
+        site = str(settings.get("site_name") or "云盘共享")
+        ttl_min = max(1, int(settings.get("email_code_ttl") or 300) // 60)
+        try:
+            mailer.send_mail(settings, addr, f"{site} 邮箱验证",
+                             mailer.code_body(site, code, ttl_min, "验证你的邮箱"))
+        except mailer.MailError as exc:
+            raise ApiError(f"发送失败：{exc}", 502, "mail_failed")
+        ratelimit.record("email-interval", addr)
+        ratelimit.record("email-ip", ip_key)
+        return {"ok": True, "data": {"sent": True, "interval": interval,
+                                     "expires_in": int(settings.get("email_code_ttl") or 300)}}
+
+    @route("POST", r"/api/auth/email/verify")
+    def email_verify(self, ctx):
+        addr = mailer.normalize(ctx["body"].get("email"))
+        code = str(ctx["body"].get("code") or "").strip()
+        if not mailer.valid_email(addr):
+            raise ApiError("邮箱格式不正确", 400, "bad_email")
+        with db.db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email=? COLLATE NOCASE",
+                               (addr,)).fetchone()
+        if not row:
+            raise ApiError("该邮箱未绑定账号", 404, "email_missing")
+        ok, message = mailer.verify_code(addr, code, "verify")
+        if not ok:
+            raise ApiError(message or "验证码不正确", 401, "bad_code")
+        already_verified = bool(row["email_verified"])
+        with db.db() as conn:
+            conn.execute("UPDATE users SET email_verified=1 WHERE id=?", (row["id"],))
+        # 首次验证邮箱发放奖励（容量券）
+        reward = int(db.get_setting("email_verify_reward_bytes", 0) or 0)
+        reward_egress = int(db.get_setting("email_verify_reward_egress_bytes", 0) or 0)
+        if not already_verified and reward > 0:
+            grants.create_grant(
+                int(row["id"]), "quota",
+                title="邮箱验证奖励",
+                note="验证邮箱赠送的转存容量，点击「使用」后生效。",
+                bytes_total=reward, speed_kbps=0, expires_at=0, created_by=0)
+        if not already_verified and reward_egress > 0:
+            grants.create_grant(
+                int(row["id"]), "egress",
+                title="邮箱验证奖励",
+                note="验证邮箱赠送的下载流量，点击「使用」后生效。",
+                bytes_total=reward_egress, speed_kbps=0, expires_at=0, created_by=0)
+        return {"ok": True}
 
     @route("GET", r"/api/setup/status", auth=False, csrf=False)
     def setup_status(self, ctx):
@@ -1509,7 +1604,22 @@ class App:
                 value = str(body[key] or "").strip()
                 if value and not value.startswith("****"):
                     updates[key] = value[:8000]
-        for key in ("email_login_enabled", "email_use_default_whitelist"):
+        for key in ("email_login_enabled", "email_use_default_whitelist", "register_email_verify"):
+            if key in body:
+                updates[key] = bool(body[key])
+        if "email_verify_reward_bytes" in body:
+            updates["email_verify_reward_bytes"] = max(0, parse_bytes(body.get("email_verify_reward_bytes")))
+        if "email_verify_reward_egress_bytes" in body:
+            updates["email_verify_reward_egress_bytes"] = max(0, parse_bytes(body.get("email_verify_reward_egress_bytes")))
+        if "checkin_reward_min_bytes" in body:
+            updates["checkin_reward_min_bytes"] = max(0, parse_bytes(body.get("checkin_reward_min_bytes")))
+        if "checkin_reward_max_bytes" in body:
+            updates["checkin_reward_max_bytes"] = max(0, parse_bytes(body.get("checkin_reward_max_bytes")))
+        if "checkin_egress_min_bytes" in body:
+            updates["checkin_egress_min_bytes"] = max(0, parse_bytes(body.get("checkin_egress_min_bytes")))
+        if "checkin_egress_max_bytes" in body:
+            updates["checkin_egress_max_bytes"] = max(0, parse_bytes(body.get("checkin_egress_max_bytes")))
+        for key in ("checkin_enabled", "lottery_enabled"):
             if key in body:
                 updates[key] = bool(body[key])
         for key in ("smtp_host", "smtp_user", "smtp_from", "smtp_from_name"):
@@ -1628,6 +1738,14 @@ class App:
             "voucher_used_bytes": limits["voucher_used_bytes"],
         }}
 
+    @route("POST", r"/api/grants/(\d+)/claim")
+    def grant_claim(self, ctx, gid):
+        try:
+            item = grants.claim(int(gid), self.user["id"])
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_grant")
+        return {"ok": True, "data": item}
+
     @route("POST", r"/api/grants/(\d+)/activate")
     def activate_grant(self, ctx, grant_id):
         try:
@@ -1668,20 +1786,25 @@ class App:
         if kind not in grants.KINDS:
             raise ApiError("券类型无效", 400, "bad_kind")
         bytes_total = max(0, parse_bytes(body.get("bytes")))
+        amount_cents = max(0, int(round(float(body.get("amount") or 0) * 100)))
         speed_kbps = max(0, clamp_int(body.get("speed_kbps"), 0, 10 ** 7, 0))
         if kind == "speed" and not speed_kbps:
             raise ApiError("高速券请填写速度（KB/s）", 400, "bad_speed")
-        if not bytes_total:
+        if kind == "cash" and not amount_cents:
+            raise ApiError("余额券请填写金额（元）", 400, "bad_amount")
+        if kind != "cash" and not bytes_total:
             raise ApiError("请填写券的容量", 400, "bad_bytes")
-        days = clamp_int(body.get("valid_days"), 0, 3650, 0)
-        expires_at = int(time.time()) + days * 86400 if days else 0
+        claim_days = clamp_int(body.get("claim_days"), 0, 3650, 0)
+        active_days = clamp_int(body.get("active_days"), 0, 3650, 0)
+        claim_until = int(time.time()) + claim_days * 86400 if claim_days else 0
         item = grants.create_grant(
             int(user_id), kind,
             title=str(body.get("title") or "").strip(),
             note=str(body.get("note") or "").strip(),
             bytes_total=bytes_total, speed_kbps=speed_kbps,
-            expires_at=expires_at, created_by=self.user["id"])
-        db.audit("grant.create", f"{user['username']} {kind} {human_size(bytes_total)}",
+            amount_cents=amount_cents, claim_until=claim_until,
+            active_days=active_days, created_by=self.user["id"])
+        db.audit("grant.create", f"{user['username']} {kind}",
                  actor_id=self.user["id"], actor_name=self.user["username"])
         return {"ok": True, "data": item}
 
@@ -1820,11 +1943,112 @@ class App:
             raise ApiError(f"创建支付失败：{exc}", 502, "pay_failed")
         return {"ok": True, "data": out}
 
+    # ------------------------------------------------------------------
+    # 每日签到 / 每日抽奖
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/checkin")
+    def checkin(self, ctx):
+        settings = db.all_settings()
+        return {"ok": True, "data": {
+            "enabled": bool(settings.get("checkin_enabled", True)),
+            **daily.checkin_status(self.user["id"]),
+        }}
+
+    @route("POST", r"/api/checkin")
+    def checkin_do(self, ctx):
+        settings = db.all_settings()
+        if not settings.get("checkin_enabled", True):
+            raise ApiError("签到功能未开放", 403, "disabled")
+        try:
+            item = daily.do_checkin(self.user["id"])
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "already")
+        return {"ok": True, "data": item}
+
+    @route("GET", r"/api/lottery")
+    def lottery(self, ctx):
+        settings = db.all_settings()
+        return {"ok": True, "data": {
+            "enabled": bool(settings.get("lottery_enabled", True)),
+            **daily.lottery_status(self.user["id"]),
+        }}
+
+    @route("POST", r"/api/lottery")
+    def lottery_do(self, ctx):
+        settings = db.all_settings()
+        if not settings.get("lottery_enabled", True):
+            raise ApiError("抽奖功能未开放", 403, "disabled")
+        try:
+            item = daily.do_lottery(self.user["id"])
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "already")
+        return {"ok": True, "data": item}
+
+    @route("GET", r"/api/admin/lottery-prizes", admin=True)
+    def admin_lottery_prizes(self, ctx):
+        return {"ok": True, "data": daily.list_prizes(False)}
+
+    @route("PUT", r"/api/admin/lottery-prizes", admin=True)
+    def admin_lottery_prizes_save(self, ctx):
+        items = ctx["body"].get("prizes") if isinstance(ctx["body"], dict) else ctx["body"]
+        if not isinstance(items, list):
+            raise ApiError("奖项格式不正确", 400, "bad_prizes")
+        return {"ok": True, "data": daily.save_prizes(items)}
+
+    # ------------------------------------------------------------------
+    # 站内私信
+    # ------------------------------------------------------------------
+    @route("GET", r"/api/messages")
+    def my_messages(self, ctx):
+        return {"ok": True, "data": {
+            "messages": messages.inbox(self.user["id"], 100),
+            "unread": messages.unread_count(self.user["id"]),
+        }}
+
+    @route("POST", r"/api/messages/(\d+)/read")
+    def message_read(self, ctx, mid):
+        messages.mark_read(self.user["id"], int(mid))
+        return {"ok": True}
+
+    @route("POST", r"/api/messages/read-all")
+    def messages_read_all(self, ctx):
+        messages.mark_all_read(self.user["id"])
+        return {"ok": True}
+
+    @route("POST", r"/api/admin/users/(\d+)/message", admin=True)
+    def admin_send_message(self, ctx, user_id):
+        user = self._user_by_id(int(user_id))
+        if not user:
+            raise ApiError("用户不存在", 404, "not_found")
+        body = ctx["body"]
+        gift = None
+        balance = body.get("gift_balance")
+        quota = body.get("gift_quota")
+        egress = body.get("gift_egress")
+        voucher = body.get("gift_voucher")
+        if balance or quota or egress or voucher:
+            gift = {
+                "balance_cents": int(round(float(balance or 0) * 100)),
+                "bytes": int(round(float(quota or 0) * 1073741824)),
+                "egress_bytes": int(round(float(egress or 0) * 1073741824)),
+                "voucher": voucher if isinstance(voucher, dict) else None,
+            }
+        try:
+            item = messages.send(self.user["id"], int(user_id),
+                                 str(body.get("title") or ""),
+                                 str(body.get("body") or ""), gift=gift)
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_message")
+        return {"ok": True, "data": item}
+
     @route("POST", r"/api/refunds")
     def create_refund(self, ctx):
         try:
-            item = wallet.request_refund(self.user["id"], str(ctx["body"].get("order_no") or ""),
-                                         str(ctx["body"].get("reason") or ""))
+            item = wallet.request_refund(
+                self.user["id"], str(ctx["body"].get("order_no") or ""),
+                str(ctx["body"].get("reason") or ""),
+                str(ctx["body"].get("refund_method") or "balance"),
+                str(ctx["body"].get("qr_account") or ""))
         except ValueError as exc:
             raise ApiError(str(exc), 400, "bad_refund")
         return {"ok": True, "data": item}
@@ -1863,11 +2087,16 @@ class App:
 
     @route("POST", r"/api/admin/refunds/(\d+)/(approve|reject)", admin=True)
     def admin_refund_handle(self, ctx, refund_id, action):
+        note = str(ctx["body"].get("note") or "")
         try:
-            item = wallet.handle_refund(int(refund_id), action == "approve",
-                                        str(ctx["body"].get("note") or ""), self.user["id"])
+            item = wallet.handle_refund(int(refund_id), action == "approve", note, self.user["id"])
         except ValueError as exc:
             raise ApiError(str(exc), 400, "bad_refund")
+        try:
+            messages.send_refund_notice(int(item["user_id"]), item["order_no"],
+                                        item["amount"], item["status"], note)
+        except Exception:
+            pass
         return {"ok": True, "data": item}
 
     @route("GET", r"/api/admin/topups", admin=True)
@@ -2161,6 +2390,7 @@ class App:
             "allowed_providers": providers,
             "features": features,
             "badge": str(body.get("badge") or "").strip()[:20],
+            "category": str(body.get("category") or "").strip()[:30],
             "enabled": bool(body.get("enabled", True)),
             "sort": clamp_int(body.get("sort"), 0, 9999, 0),
         }
@@ -2210,7 +2440,8 @@ class App:
                 "retention_days": values["retention_days"],
                 "allowed_providers": json.dumps(values["allowed_providers"], ensure_ascii=False),
                 "features": json.dumps(values["features"], ensure_ascii=False),
-                "badge": values["badge"], "enabled": int(values["enabled"]),
+                "badge": values["badge"], "category": values["category"],
+                "enabled": int(values["enabled"]),
                 "sort": values["sort"],
             }
         fields["updated_at"] = int(time.time())
@@ -2316,8 +2547,9 @@ class App:
             "balance_cents": wallet.balance(user["id"]),
             "balance": payments.money(wallet.balance(user["id"])),
             "pending_orders": pending_own,
+            "unread_messages": messages.unread_count(user["id"]),
             "pending_orders_review": pending_review,
-            "voucher_count": len(usage.get("vouchers") or []),
+            "voucher_count": grants.count_owned(user["id"]),
             "voucher_total_bytes": int(usage.get("voucher_quota_bytes") or 0),
             "voucher_used_bytes": int(usage.get("voucher_used_bytes") or 0),
         }

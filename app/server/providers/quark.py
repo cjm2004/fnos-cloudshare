@@ -45,6 +45,7 @@ class QuarkProvider(Provider):
         self.api = API
         self.share_api = SHARE_API
         self._last_error = ""
+        self._member_type_cache: str | None = None
 
     # -- low level -------------------------------------------------------
 
@@ -111,6 +112,19 @@ class QuarkProvider(Provider):
         return self._request(base or self.api, path, "GET", params=params, timeout=timeout)
 
     # -- interface -------------------------------------------------------
+
+    def _member_type(self) -> str:
+        """当前账号的会员类型（缓存）；SVIP 类可走高速通道。"""
+        if self._member_type_cache is not None:
+            return self._member_type_cache
+        try:
+            data = self._get("/member", {
+                "fetch_subscribe": "false", "_ch": "home", "fetch_identity": "false",
+            })
+            self._member_type_cache = str((data.get("data") or {}).get("member_type") or "").upper()
+        except Exception:
+            self._member_type_cache = ""
+        return self._member_type_cache
 
     def test(self) -> dict[str, Any]:
         data = self._get("/member", {
@@ -357,7 +371,7 @@ class QuarkProvider(Provider):
         if fid:
             self._delete_folder(str(fid))
 
-    def open(self, remote: RemoteFile, offset: int = 0):
+    def open(self, remote: RemoteFile, offset: int = 0, length: int | None = None):
         data = self._post("/file/download", {"fids": [remote.file_id]})
         rows = data.get("data") or []
         if not rows:
@@ -365,13 +379,19 @@ class QuarkProvider(Provider):
         url = str(rows[0].get("download_url") or "")
         if not url:
             raise ProviderError("夸克下载地址为空", "api")
+        # SVIP / 88VIP 走高速通道（夸克按 vip 参数限速）
+        if self._member_type() in ("EXP_SVIP", "SVIP", "SUPER_VIP", "Z_VIP"):
+            sep = "&" if "?" in url else "?"
+            url += f"{sep}vip=9SVIPu"
         headers = {
             "Cookie": cookie_header(self.cookies),
             "Referer": REFERER,
             "User-Agent": UA,
             "Origin": "https://pan.quark.cn",
         }
-        if offset > 0:
+        if length and length > 0:
+            headers["Range"] = f"bytes={offset}-{offset + length - 1}"
+        elif offset > 0:
             headers["Range"] = f"bytes={offset}-"
         stream = open_stream(url, headers=headers, timeout=120)
         if offset > 0 and stream.status == 200:

@@ -40,6 +40,7 @@ def plan_json(row, admin: bool = False) -> dict[str, Any]:
         "allowed_providers": _json_list(row["allowed_providers"]),
         "features": _json_list(row["features"]),
         "badge": row["badge"],
+        "category": row["category"] if "category" in row.keys() else "",
         "enabled": bool(row["enabled"]),
         "sort": int(row["sort"] or 0),
     }

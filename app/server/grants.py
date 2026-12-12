@@ -12,29 +12,65 @@ from typing import Any
 
 import db
 
-KINDS = ("quota", "speed")
-KIND_LABEL = {"quota": "容量券", "speed": "高速券"}
+KINDS = ("quota", "speed", "cash", "egress")
+KIND_LABEL = {"quota": "转存容量券", "speed": "高速券", "cash": "余额券",
+              "egress": "下载流量券"}
+
+
+def _get(row, key, default=0):
+    try:
+        return row[key] if key in row.keys() and row[key] is not None else default
+    except (IndexError, KeyError):
+        return default
 
 
 def grant_json(row, now: int | None = None) -> dict[str, Any]:
     now = int(time.time()) if now is None else now
-    total = int(row["bytes_total"] or 0)
+    total = int(_get(row, "bytes_total", 0) or 0)
+    amount = int(_get(row, "amount_cents", 0) or 0)
+    kind = row["kind"]
+    claim_until = int(_get(row, "claim_until", 0) or 0)
+    active_days = int(_get(row, "active_days", 0) or 0)
+    claimed = bool(_get(row, "claimed", 0))
+    expires_at = int(row["expires_at"] or 0)
+    if kind == "cash":
+        value_text = f"¥{amount / 100:.2f}" if amount else "¥0.00"
+    else:
+        value_text = f"{total / 1073741824:.2f} GB" if total else "不限"
     return {
         "id": row["id"],
         "user_id": row["user_id"],
-        "kind": row["kind"],
-        "kind_label": KIND_LABEL.get(row["kind"], row["kind"]),
-        "title": row["title"] or KIND_LABEL.get(row["kind"], "券"),
+        "kind": kind,
+        "kind_label": KIND_LABEL.get(kind, kind),
+        "title": row["title"] or KIND_LABEL.get(kind, "券"),
         "note": row["note"] or "",
         "bytes_total": total,
-        "size_text": f"{total / 1073741824:.2f} GB" if total else "不限",
+        "amount_cents": amount,
+        "size_text": value_text,
+        "value_text": value_text,
         "speed_kbps": int(row["speed_kbps"] or 0),
         "status": row["status"],
-        "expires_at": int(row["expires_at"] or 0),
-        "expired": bool(row["expires_at"] and int(row["expires_at"]) <= now),
+        "claimed": claimed,
+        "claim_until": claim_until,
+        "claim_expired": bool(claim_until and claim_until <= now and not claimed),
+        "active_days": active_days,
+        "message_id": int(_get(row, "message_id", 0) or 0),
+        "expires_at": expires_at,
+        "expired": bool(expires_at and expires_at <= now),
         "created_at": int(row["created_at"] or 0),
         "activated_at": int(row["activated_at"] or 0),
     }
+
+
+def count_owned(user_id: int) -> int:
+    """用户手上还有多少张券（未领取/已领取/已启用都算）。"""
+    now = int(time.time())
+    with db.db() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM grants WHERE user_id=? AND status IN ('pending','active') "
+            "AND (expires_at=0 OR expires_at>?) AND (claim_until=0 OR claim_until>? OR claimed=1)",
+            (user_id, now, now)).fetchone()
+    return int(row[0] or 0)
 
 
 def list_user_grants(user_id: int) -> list[dict[str, Any]]:
@@ -110,20 +146,48 @@ def boost_speed(user_id: int, used_bytes: int, base_speed: int) -> int:
 
 def create_grant(user_id: int, kind: str, *, title: str = "", note: str = "",
                  bytes_total: int = 0, speed_kbps: int = 0, expires_at: int = 0,
-                 created_by: int = 0) -> dict[str, Any]:
+                 created_by: int = 0, amount_cents: int = 0, claim_until: int = 0,
+                 active_days: int = 0, message_id: int = 0,
+                 auto_activate: bool = False) -> dict[str, Any]:
     if kind not in KINDS:
         raise ValueError("不支持的券类型")
     now = int(time.time())
+    activated = now if auto_activate else 0
+    if auto_activate and active_days:
+        expires_at = now + active_days * 86400
     with db.db() as conn:
         cur = conn.execute(
-            "INSERT INTO grants(user_id,kind,title,note,bytes_total,speed_kbps,status,"
-            "expires_at,created_at,created_by) VALUES (?,?,?,?,?,?,'pending',?,?,?)",
+            "INSERT INTO grants(user_id,kind,title,note,bytes_total,amount_cents,speed_kbps,"
+            "status,expires_at,claim_until,active_days,claimed,message_id,created_at,"
+            "activated_at,created_by) VALUES (?,?,?,?,?,?,?,'pending_or_active',?,?,?,?,?,?,?,?)"
+            .replace("'pending_or_active'", "'active'" if auto_activate else "'pending'"),
             (user_id, kind, title[:60], note[:200], max(0, int(bytes_total)),
-             max(0, int(speed_kbps)), int(expires_at), now, created_by))
+             max(0, int(amount_cents)), max(0, int(speed_kbps)), int(expires_at),
+             int(claim_until), max(0, int(active_days)), 1 if auto_activate else 0,
+             int(message_id), now, activated, created_by))
         grant_id = cur.lastrowid
         row = conn.execute("SELECT * FROM grants WHERE id=?", (grant_id,)).fetchone()
     db.audit("grant.create", f"uid {user_id} {kind} {bytes_total}",
              actor_id=created_by or 0, actor_name="")
+    return grant_json(row)
+
+
+def claim(grant_id: int, user_id: int) -> dict[str, Any]:
+    """用户点击「领取」：仅标记已领取，仍需点击「使用」才生效。"""
+    now = int(time.time())
+    with db.db() as conn:
+        row = conn.execute("SELECT * FROM grants WHERE id=? AND user_id=?",
+                           (grant_id, user_id)).fetchone()
+        if not row:
+            raise ValueError("券不存在")
+        if row["status"] == "active":
+            return grant_json(row)
+        claim_until = int(_get(row, "claim_until", 0) or 0)
+        if claim_until and claim_until <= now:
+            raise ValueError("该券已超过领取期限")
+        conn.execute("UPDATE grants SET claimed=1 WHERE id=?", (grant_id,))
+        row = conn.execute("SELECT * FROM grants WHERE id=?", (grant_id,)).fetchone()
+    db.audit("grant.claim", f"grant {grant_id}", actor_id=user_id)
     return grant_json(row)
 
 
@@ -134,14 +198,24 @@ def activate(grant_id: int, user_id: int) -> dict[str, Any]:
                            (grant_id, user_id)).fetchone()
         if not row:
             raise ValueError("券不存在")
-        if row["status"] != "pending":
+        if row["status"] == "active":
             return grant_json(row)
+        claim_until = int(_get(row, "claim_until", 0) or 0)
+        if claim_until and claim_until <= now:
+            conn.execute("UPDATE grants SET status='expired' WHERE id=?", (grant_id,))
+            raise ValueError("该券已超过领取期限")
         if row["expires_at"] and int(row["expires_at"]) <= now:
             conn.execute("UPDATE grants SET status='expired' WHERE id=?", (grant_id,))
             raise ValueError("券已过期")
-        conn.execute("UPDATE grants SET status='active', activated_at=? WHERE id=?",
-                     (now, grant_id))
+        active_days = int(_get(row, "active_days", 0) or 0)
+        new_expiry = now + active_days * 86400 if active_days else int(row["expires_at"] or 0)
+        conn.execute("UPDATE grants SET status='active', activated_at=?, claimed=1,"
+                     " expires_at=? WHERE id=?", (now, new_expiry, grant_id))
         row = conn.execute("SELECT * FROM grants WHERE id=?", (grant_id,)).fetchone()
+    if row["kind"] == "cash":
+        import wallet
+        wallet.credit(user_id, int(_get(row, "amount_cents", 0) or 0), "voucher",
+                      note=f"余额券 {row['title']}", ref=str(grant_id))
     db.audit("grant.activate", f"grant {grant_id}", actor_id=user_id, actor_name="")
     return grant_json(row)
 

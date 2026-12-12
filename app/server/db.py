@@ -70,6 +70,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "smtp_from": "",
     "smtp_from_name": "云盘共享",
     "email_use_default_whitelist": True,
+    "register_email_verify": False,  # 注册时是否必须邮箱验证码
+    "email_verify_reward_bytes": 0,  # 验证邮箱奖励：转存容量（字节，0 = 不奖励）
+    "email_verify_reward_egress_bytes": 0,  # 验证邮箱奖励：下载流量（字节）
+    "checkin_enabled": True,
+    "checkin_reward_min_bytes": 0,  # 签到奖励：转存容量下限（字节）
+    "checkin_reward_max_bytes": 0,  # 签到奖励：转存容量上限（字节，连签越久越接近上限）
+    "checkin_egress_min_bytes": 0,  # 签到奖励：下载流量下限（字节）
+    "checkin_egress_max_bytes": 0,  # 签到奖励：下载流量上限（字节）
+    "lottery_enabled": True,
     "email_domain_whitelist": "",
     "email_code_ttl": 300,
     "email_send_interval": 60,
@@ -110,7 +119,8 @@ CREATE TABLE IF NOT EXISTS users (
     plan_quota_bytes INTEGER NOT NULL DEFAULT 0,
     plan_cycle_start INTEGER NOT NULL DEFAULT 0,
     plan_egress_start INTEGER NOT NULL DEFAULT 0,
-    email TEXT NOT NULL DEFAULT ''
+    email TEXT NOT NULL DEFAULT '',
+    email_verified INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -246,6 +256,7 @@ CREATE TABLE IF NOT EXISTS plans (
     allowed_providers TEXT NOT NULL DEFAULT '[]',
     features TEXT NOT NULL DEFAULT '[]',
     badge TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
     sort INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT 0,
@@ -315,9 +326,14 @@ CREATE TABLE IF NOT EXISTS grants (
     title TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     bytes_total INTEGER NOT NULL DEFAULT 0,
+    amount_cents INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     expires_at INTEGER NOT NULL DEFAULT 0,
+    claim_until INTEGER NOT NULL DEFAULT 0,
+    active_days INTEGER NOT NULL DEFAULT 0,
+    claimed INTEGER NOT NULL DEFAULT 0,
+    message_id INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT 0,
     activated_at INTEGER NOT NULL DEFAULT 0,
     created_by INTEGER NOT NULL DEFAULT 0
@@ -361,6 +377,8 @@ CREATE TABLE IF NOT EXISTS refunds (
     user_id INTEGER NOT NULL,
     amount_cents INTEGER NOT NULL DEFAULT 0,
     reason TEXT NOT NULL DEFAULT '',
+    refund_method TEXT NOT NULL DEFAULT 'balance',
+    qr_account TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     admin_note TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT 0,
@@ -368,6 +386,49 @@ CREATE TABLE IF NOT EXISTS refunds (
     handled_by INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_refunds_user ON refunds(user_id, id);
+
+CREATE TABLE IF NOT EXISTS checkins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    reward_bytes INTEGER NOT NULL DEFAULT 0,
+    egress_bytes INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkin_user_day ON checkins(user_id, day);
+
+CREATE TABLE IF NOT EXISTS lottery_prizes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    egress_bytes INTEGER NOT NULL DEFAULT 0,
+    weight INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    sort INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS lottery_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    prize_id INTEGER NOT NULL DEFAULT 0,
+    prize_name TEXT NOT NULL DEFAULT '',
+    bytes INTEGER NOT NULL DEFAULT 0,
+    egress_bytes INTEGER NOT NULL DEFAULT 0,
+    day TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_lottery_user_day ON lottery_records(user_id, day);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_id INTEGER NOT NULL DEFAULT 0,
+    receiver_id INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    read INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(receiver_id, id);
 
 CREATE TABLE IF NOT EXISTS usage_charges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -429,6 +490,7 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("plan_egress_start", "INTEGER NOT NULL DEFAULT 0"),
             ("balance_cents", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted", "INTEGER NOT NULL DEFAULT 0"),
+            ("email_verified", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in user_cols:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
@@ -440,11 +502,36 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
         order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)")}
         if "kind" not in order_cols:
             conn.execute("ALTER TABLE orders ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
+        refund_cols = {r["name"] for r in conn.execute("PRAGMA table_info(refunds)")}
+        if "refund_method" not in refund_cols:
+            conn.execute("ALTER TABLE refunds ADD COLUMN refund_method TEXT NOT NULL DEFAULT 'balance'")
+        if "qr_account" not in refund_cols:
+            conn.execute("ALTER TABLE refunds ADD COLUMN qr_account TEXT NOT NULL DEFAULT ''")
         if "egress_days" not in plan_cols:
             conn.execute("ALTER TABLE plans ADD COLUMN egress_days INTEGER NOT NULL DEFAULT 0")
+        ck_cols = {r["name"] for r in conn.execute("PRAGMA table_info(checkins)")}
+        if "egress_bytes" not in ck_cols:
+            conn.execute("ALTER TABLE checkins ADD COLUMN egress_bytes INTEGER NOT NULL DEFAULT 0")
+        lr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(lottery_records)")}
+        if "egress_bytes" not in lr_cols:
+            conn.execute("ALTER TABLE lottery_records ADD COLUMN egress_bytes INTEGER NOT NULL DEFAULT 0")
+        lz_cols = {r["name"] for r in conn.execute("PRAGMA table_info(lottery_prizes)")}
+        if "egress_bytes" not in lz_cols:
+            conn.execute("ALTER TABLE lottery_prizes ADD COLUMN egress_bytes INTEGER NOT NULL DEFAULT 0")
+        if "category" not in plan_cols:
+            conn.execute("ALTER TABLE plans ADD COLUMN category TEXT NOT NULL DEFAULT ''")
         grant_cols = {r["name"] for r in conn.execute("PRAGMA table_info(grants)")}
         if "bytes_used" not in grant_cols:
             conn.execute("ALTER TABLE grants ADD COLUMN bytes_used INTEGER NOT NULL DEFAULT 0")
+        for name, ddl in (
+            ("amount_cents", "INTEGER NOT NULL DEFAULT 0"),
+            ("claim_until", "INTEGER NOT NULL DEFAULT 0"),
+            ("active_days", "INTEGER NOT NULL DEFAULT 0"),
+            ("claimed", "INTEGER NOT NULL DEFAULT 0"),
+            ("message_id", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in grant_cols:
+                conn.execute(f"ALTER TABLE grants ADD COLUMN {name} {ddl}")
         dl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(download_logs)")}
         if "duration_ms" not in dl_cols:
             conn.execute("ALTER TABLE download_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0")

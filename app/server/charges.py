@@ -65,7 +65,7 @@ def voucher_state(user_id: int) -> dict[str, Any]:
     now = int(time.time())
     with db.db() as conn:
         rows = conn.execute(
-            "SELECT * FROM grants WHERE user_id=? AND status='active' "
+            "SELECT * FROM grants WHERE user_id=? AND status='active' AND kind IN ('quota','speed') "
             "AND (expires_at=0 OR expires_at>?) ORDER BY id ASC",
             (user_id, now)).fetchall()
     items = []

@@ -75,6 +75,7 @@ def public_user(user: dict) -> dict[str, Any]:
         "retention_days": int(user["retention_days"] or 0),
         "note": user["note"] or "",
         "email": user.get("email") or "",
+        "email_verified": bool(user.get("email_verified")),
         "plan_id": int(user.get("plan_id") or 0),
         "plan_name": user.get("plan_name") or "",
         "plan_quota_bytes": int(user.get("plan_quota_bytes") or 0),
@@ -113,6 +114,21 @@ def _plan_row(plan_id: int) -> dict | None:
 def plan_active(user: dict) -> bool:
     expires = int(user.get("plan_expires_at") or 0)
     return bool(user.get("plan_id")) and (expires == 0 or expires > int(time.time()))
+
+
+def egress_vouchers(user_id: int) -> list[dict[str, Any]]:
+    """下载流量券（kind=egress），未过期且已启用。"""
+    now = int(time.time())
+    with db.db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM grants WHERE user_id=? AND kind='egress' AND status='active' "
+            "AND (expires_at=0 OR expires_at>?) ORDER BY id ASC", (user_id, now)).fetchall()
+    out = []
+    for r in rows:
+        total = int(r["bytes_total"] or 0)
+        out.append({"id": r["id"], "title": r["title"] or "下载流量券",
+                    "bytes_total": total, "expires_at": int(r["expires_at"] or 0)})
+    return out
 
 
 def egress_state(user: dict, plan_row: dict | None) -> dict[str, Any]:
@@ -162,17 +178,31 @@ def egress_state(user: dict, plan_row: dict | None) -> dict[str, Any]:
     if plan_q:
         plan_used = min(total_since(start), plan_q)
         plan_remaining = max(0, plan_q - plan_used)
-    base_used = max(0, in_cycle - min(plan_used, in_cycle))
+    # 配额顺序：套餐 → 下载流量券 → 个人基础
+    after_plan = max(0, in_cycle - min(plan_used, in_cycle))
+    vlist = egress_vouchers(user["id"])
+    v_total = sum(v["bytes_total"] for v in vlist)
+    v_left = after_plan
+    for v in vlist:
+        take = min(v_left, v["bytes_total"])
+        v["used_bytes"] = take
+        v["remaining_bytes"] = max(0, v["bytes_total"] - take)
+        v_left -= take
+    v_used = min(after_plan, v_total)
+    v_remaining = max(0, v_total - v_used)
+    base_used = max(0, after_plan - v_used)
     base_remaining = max(0, base_q - base_used) if base_q else 0
-    quota = 0 if base_q == 0 else base_q + plan_q
-    remaining = 0 if base_q == 0 else plan_remaining + base_remaining
-    used = plan_used + base_used
+    quota = 0 if base_q == 0 else base_q + plan_q + v_total
+    remaining = 0 if base_q == 0 else plan_remaining + v_remaining + base_remaining
+    used = plan_used + v_used + base_used
     percent = min(100.0, round(used * 100.0 / quota, 2)) if quota > 0 else 0.0
     return {
         "quota": quota, "used": used, "remaining": remaining, "percent": percent,
         "base_quota": base_q, "base_used": base_used, "base_remaining": base_remaining,
         "plan_quota": plan_q, "plan_used": plan_used, "plan_remaining": plan_remaining,
         "plan_days": plan_days, "window_start": start,
+        "voucher_quota": v_total, "voucher_used": v_used,
+        "voucher_remaining": v_remaining, "vouchers": vlist,
     }
 
 
@@ -247,6 +277,9 @@ def effective_limits(user: dict) -> dict[str, Any]:
         "egress_used_bytes": egress_used,
         "egress_remaining_bytes": egress_remaining,
         "egress_plan_days": eg["plan_days"],
+        "egress_voucher_bytes": eg.get("voucher_quota", 0),
+        "egress_voucher_used_bytes": eg.get("voucher_used", 0),
+        "egress_voucher_remaining_bytes": eg.get("voucher_remaining", 0),
         "egress_base_used_bytes": eg["base_used"],
         "egress_plan_used_bytes": eg["plan_used"],
         "base_egress_bytes": base_egress,
@@ -342,6 +375,11 @@ def usage_summary(user: dict) -> dict[str, Any]:
         "egress_base_used_bytes": int(limits["egress_base_used_bytes"] or 0),
         "base_egress_bytes": int(limits["base_egress_bytes"] or 0),
         "plan_egress_bytes": int(limits["plan_egress_bytes"] or 0),
+        "egress_voucher_bytes": int(limits.get("egress_voucher_bytes") or 0),
+        "egress_voucher_used_bytes": int(limits.get("egress_voucher_used_bytes") or 0),
+        "egress_voucher_remaining_bytes": int(limits.get("egress_voucher_remaining_bytes") or 0),
+        "egress_voucher_text": (human_size(int(limits.get("egress_voucher_bytes") or 0))
+                               if limits.get("egress_voucher_bytes") else ""),
     }
 
 

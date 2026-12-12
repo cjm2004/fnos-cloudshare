@@ -165,7 +165,7 @@ def verify_code(email_addr: str, code: str, purpose: str = "login") -> tuple[boo
     return True, ""
 
 
-def code_body(site: str, code: str, minutes: int) -> str:
-    return (f"你正在登录 {site}，验证码：{code}\n\n"
+def code_body(site: str, code: str, minutes: int, action: str = "登录") -> str:
+    return (f"你正在{action} {site}，验证码：{code}\n\n"
             f"验证码 {minutes} 分钟内有效，请勿泄露给他人。\n"
             f"如果这不是你本人的操作，请忽略本邮件。\n")

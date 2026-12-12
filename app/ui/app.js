@@ -45,6 +45,7 @@ const ICON_PATHS = {
   trash: '<path d="M4.5 7h15"/><path d="M9 7V4.8h6V7"/><path d="M6.3 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h6.8a1.5 1.5 0 0 0 1.5-1.4L17.7 7"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14.4-4.4L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14.4 4.4L20 15.5"/><path d="M20 20v-4.5h-4.5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  tag: '<path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.6"/>',
   ticket: '<path d="M3.5 7a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 5v2M14 11v2M14 17v2"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
   log: '<path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M15 3.5V8h4"/><path d="M9 12h6M9 16h6"/>',
@@ -75,6 +76,8 @@ const ICON_PATHS = {
   archive: '<rect x="3.5" y="4" width="17" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/>',
   edit: '<path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="m14 7 3 3"/>',
   power: '<path d="M12 3v8"/><path d="M7 6.5a8 8 0 1 0 10 0"/>',
+  grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
+  gift: '<rect x="3.5" y="8" width="17" height="4" rx="1"/><path d="M5 8v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M12 8v12"/><path d="M12 8s-3-3.5-5-1.5S12 8 12 8zm0 0s3-3.5 5-1.5S12 8 12 8z"/>',
   calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4M16 3v4M3.5 9.5h17"/>',
   eye: '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/>',
   play: '<path d="m8 5 11 7-11 7z"/>',
@@ -224,7 +227,7 @@ async function api(path, options = {}) {
   try {
     res = await fetch(path, opts);
   } catch (e) {
-    throw new ApiError('网络连接失败，请检查 NAS 是否在线', 0, 'network');
+    throw new ApiError('网络连接失败，请检查服务器是否在线', 0, 'network');
   }
   let data = null;
   try { data = await res.json(); } catch (e) { /* ignore */ }
@@ -341,6 +344,8 @@ function setMe(me) {
     balance: me.balance || '0.00',
     pending_orders: me.pending_orders || 0,
     pending_orders_review: me.pending_orders_review || 0,
+    unread_messages: me.unread_messages || 0,
+
     voucher_total_bytes: me.voucher_total_bytes || 0,
     email_login_enabled: !!me.email_login_enabled,
     legal: me.legal || null,
@@ -382,11 +387,11 @@ function renderSetup() {
         <div class="auth-hero-main">
           <span class="auth-kicker">${icon('sparkle')} 首次安装</span>
           <h1 class="auth-title">把会员网盘<br><span class="grad">变成全家的网盘</span></h1>
-          <p class="auth-copy">管理员完成初始化后，家人和朋友只需一个网页账号，就能提交分享链接、从 NAS 下载，不再需要登录你的网盘账号。</p>
+          <p class="auth-copy">管理员完成初始化后，家人和朋友只需一个网页账号，就能提交分享链接、从服务器下载，不再需要登录你的网盘账号。</p>
           <div class="auth-features">
             ${authFeature('cloud', '一次部署，多人使用', '配额、限速、网盘类型按用户独立控制')}
-            ${authFeature('shield', '账号隔离', '所有云盘下载都从 NAS 发起，家人只访问你的 NAS')}
-            ${authFeature('download', '先存 NAS 再下载', '支持断点续传、打包下载与到期自动清理')}
+            ${authFeature('shield', '账号隔离', '所有云盘下载都从服务器发起，家人只访问你的服务器')}
+            ${authFeature('download', '先存服务器再下载', '支持断点续传、打包下载与到期自动清理')}
             ${authFeature('qr', '扫码接入', '夸克 / 百度扫码登录，WebDAV 账号密码直连')}
           </div>
         </div>
@@ -403,7 +408,7 @@ function renderSetup() {
           <form class="auth-form" id="setup-form">
             <div class="field"><label>安装口令</label>
               <input class="input" name="token" autocomplete="off" placeholder="形如 cyhckUC..." required>
-              <div class="hint">口令保存在 NAS 的 <code class="inline-code">/var/apps/cloudshare/etc/setup_token</code>，安装日志也可查看。</div>
+              <div class="hint">口令保存在服务器的 <code class="inline-code">/var/apps/cloudshare/etc/setup_token</code>，安装日志也可查看。</div>
             </div>
             <div class="field"><label>管理员用户名</label><input class="input" name="username" value="admin" autocomplete="username" required></div>
             <div class="field"><label>管理员密码</label><input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required></div>
@@ -458,50 +463,43 @@ function renderAuth(mode = state.authMode) {
         <div class="auth-hero-main">
           <span class="auth-kicker">${icon('sparkle')} 为家人朋友准备的私人网盘</span>
           <h1 class="auth-title">你买会员，<br><span class="grad">全家一起用</span></h1>
-          <p class="auth-copy">把夸克、百度网盘和 WebDAV 里的分享链接交给 NAS。服务器先转存、下载到本机，再从网页把文件交给家人——不用登录你的账号，也没有多地下载的风险。</p>
+          <p class="auth-copy">把夸克、百度网盘和 WebDAV 里的分享链接交给服务器。服务器先转存、下载到本机，再从网页把文件交给家人——不用登录你的账号，也没有多地下载的风险。</p>
           <div class="auth-features">
             ${authFeature('link', '粘贴分享链接', '夸克 / 百度链接自动识别，支持提取码')}
-            ${authFeature('shield', '本机代理下载', '只从 NAS 的一个出口访问网盘')}
+            ${authFeature('shield', '本机代理下载', '只从服务器的一个出口访问网盘')}
             ${authFeature('speed', '按人限速限量', '管理员可为每位用户设置配额与速度')}
             ${authFeature('archive', '网页直接取回', '断点续传、目录打包、到期自动清理')}
           </div>
         </div>
-        <div class="auth-hero-foot"><span>数据保存在你的 NAS</span><span class="dot-sep"></span><span>不经过第三方服务器</span><span class="dot-sep"></span><span>v${esc(site.version || '1.0.0')}</span></div>
+        <div class="auth-hero-foot"><span>数据保存在你的服务器</span><span class="dot-sep"></span><span>不经过第三方服务器</span><span class="dot-sep"></span><span>v${esc(site.version || '1.0.0')}</span></div>
       </div>
       <div class="auth-panel">
         <div class="auth-mobile-brand"><div class="auth-mark">${LOGO_SVG}</div><div><div class="auth-name">${esc(site.site_name || '云盘共享')}</div><div class="auth-tag">CLOUDSHARE</div></div></div>
         <button class="icon-btn auth-theme" data-act="theme" aria-label="切换主题"><span data-theme-icon></span></button>
         <div class="auth-card">
-          ${(registration || (state.site && state.site.email_login_enabled)) ? `<div class="auth-tabs">
-            <button class="${mode === 'login' ? 'active' : ''}" data-auth-tab="login">密码登录</button>
-            ${state.site && state.site.email_login_enabled ? `<button class="${mode === 'email' ? 'active' : ''}" data-auth-tab="email">邮箱验证</button>` : ''}
+          ${registration ? `<div class="auth-tabs">
+            <button class="${mode === 'login' ? 'active' : ''}" data-auth-tab="login">登录</button>
             ${registration ? `<button class="${mode === 'register' ? 'active' : ''}" data-auth-tab="register">注册</button>` : ''}
           </div>` : ''}
           <div class="auth-card-head">
-            <div class="auth-card-title">${mode === 'register' ? '创建账号' : mode === 'email' ? '邮箱验证登录' : '欢迎回来'}</div>
-            <div class="auth-card-sub">${mode === 'register' ? (site.register_mode === 'open' ? '本站已开放注册，填写邀请码可获得预设额度。' : '请输入管理员提供的邀请码。') : mode === 'email' ? '输入邮箱获取验证码；未注册的邮箱会自动创建账号。' : `登录 ${esc(site.site_name || '云盘共享')}，继续使用你的私人网盘。`}</div>
+            <div class="auth-card-title">${mode === 'register' ? '创建账号' : '欢迎回来'}</div>
+            <div class="auth-card-sub">${mode === 'register' ? (site.register_mode === 'open' ? '本站已开放注册，填写邀请码可获得预设额度。' : '请输入管理员提供的邀请码。') : `登录 ${esc(site.site_name || '云盘共享')}，继续使用你的私人网盘。`}</div>
           </div>
-          ${mode === 'email' ? `<form class="auth-form" id="email-form">
-            <div class="field"><label>邮箱</label><input class="input input-lg" name="email" type="email" autocomplete="email" placeholder="you@example.com" required></div>
-            <div class="field"><label>验证码</label>
-              <div class="row" style="gap:8px">
-                <input class="input input-lg" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" maxlength="6" style="flex:1" required>
-                <button class="btn btn-lg" type="button" id="send-code" style="white-space:nowrap">获取验证码</button>
-              </div>
-              <div class="hint" id="code-hint"></div>
-            </div>
-            ${site.register_mode === 'invite' ? `<div class="field"><label>邀请码 <span class="label-hint">（首次登录需要）</span></label><input class="input input-lg" name="invite_code" placeholder="例如 A1B2C3D4" style="text-transform:uppercase"></div>` : ''}
-            <div class="auth-error" id="auth-error"></div>
-            <button class="btn btn-primary btn-lg btn-block" type="submit"><span class="btn-label">验证并登录</span></button>
-          </form>` : `<form class="auth-form" id="auth-form">
-            <div class="field"><label>用户名</label><input class="input input-lg" name="username" autocomplete="username" placeholder="输入用户名" required></div>
+          <form class="auth-form" id="auth-form">
+            <div class="field"><label>${mode === 'register' ? '用户名' : (state.site && state.site.email_login_enabled ? '用户名 / 邮箱' : '用户名')}</label><input class="input input-lg" name="username" autocomplete="username" placeholder="${mode === 'register' ? '输入用户名' : (state.site && state.site.email_login_enabled ? '用户名或邮箱' : '输入用户名')}" required></div>
             <div class="field"><label>密码</label><input class="input input-lg" type="password" name="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="输入密码" required></div>
             ${mode === 'register' ? `<div class="field"><label>邀请码 <span class="label-hint">${site.register_mode === 'open' ? '（可选）' : '（必填）'}</span></label><input class="input input-lg" name="invite_code" autocomplete="off" placeholder="例如 A1B2C3D4" style="text-transform:uppercase" ${site.register_mode === 'open' ? '' : 'required'}></div>
+            <div class="field"><label>邮箱 ${site.register_email_verify ? '' : '<span class="label-hint">（选填）</span>'}</label><input class="input input-lg" name="email" type="email" autocomplete="email" placeholder="you@example.com" ${site.register_email_verify ? 'required' : ''}></div>
+            ${site.register_email_verify ? `<div class="field"><label>邮箱验证码</label>
+              <div class="row" style="gap:8px">
+                <input class="input input-lg" name="email_code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" maxlength="6" style="flex:1" required>
+                <button class="btn btn-lg" type="button" id="reg-send-code" style="white-space:nowrap">获取验证码</button>
+              </div></div>` : ''}
             <div class="field"><label>确认密码</label><input class="input input-lg" type="password" name="confirm" autocomplete="new-password" required></div>` : ''}
             <div class="auth-error" id="auth-error"></div>
             <button class="btn btn-primary btn-lg btn-block" type="submit"><span class="btn-label">${mode === 'register' ? '注册并登录' : '登录'}</span></button>
-          </form>`}
-          <div class="auth-foot">${mode === 'email' ? '没有邮箱登录？<a href="#" data-auth-tab="login" style="color:var(--accent)">用密码登录</a>' : registration ? (mode === 'register' ? '已有账号？<a href="#" data-auth-tab="login" style="color:var(--accent)">直接登录</a>' : '没有账号？<a href="#" data-auth-tab="register" style="color:var(--accent)">使用邀请码注册</a>') : '本站暂未开放注册，请联系管理员开通账号。'}</div>
+          </form>
+          <div class="auth-foot">${registration ? (mode === 'register' ? '已有账号？<a href="#" data-auth-tab="login" style="color:var(--accent)">直接登录</a>' : '没有账号？<a href="#" data-auth-tab="register" style="color:var(--accent)">注册新账号</a>') : '本站暂未开放注册，请联系管理员开通账号。'}</div>
         </div>
       </div>
     </div>`;
@@ -520,7 +518,11 @@ function renderAuth(mode = state.authMode) {
     try {
       const path = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const body = { username: f.get('username'), password: f.get('password') };
-      if (mode === 'register') body.invite_code = String(f.get('invite_code') || '').trim();
+      if (mode === 'register') {
+        body.invite_code = String(f.get('invite_code') || '').trim();
+        body.email = String(f.get('email') || '').trim();
+        body.email_code = String(f.get('email_code') || '').trim();
+      }
       const me = await api(path, { method: 'POST', body });
       setMe(me);
       location.hash = '#/dashboard';
@@ -530,52 +532,26 @@ function renderAuth(mode = state.authMode) {
     } finally { btn.dataset.loading = 'false'; }
   });
 
-  const emailForm = $('#email-form');
-  emailForm && emailForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(emailForm);
-    const err = $('#auth-error');
-    err.classList.remove('show');
-    const btn = emailForm.querySelector('button[type=submit]');
-    btn.dataset.loading = 'true';
-    try {
-      const me = await api('/api/auth/email/login', { method: 'POST', body: {
-        email: String(f.get('email') || '').trim(),
-        code: String(f.get('code') || '').trim(),
-        invite_code: String(f.get('invite_code') || '').trim(),
-      } });
-      setMe(me);
-      location.hash = '#/dashboard';
-      renderShell();
-    } catch (ex) {
-      err.textContent = ex.message; err.classList.add('show');
-    } finally { btn.dataset.loading = 'false'; }
-  });
-  const sendBtn = $('#send-code');
-  sendBtn && sendBtn.addEventListener('click', async () => {
-    const emailForm2 = $('#email-form');
-    const input = emailForm2 && emailForm2.querySelector('input[name=email]');
+  const regSendBtn = $('#reg-send-code');
+  regSendBtn && regSendBtn.addEventListener('click', async () => {
+    const form2 = $('#auth-form');
+    const input = form2 && form2.querySelector('input[name=email]');
     const email = input ? input.value.trim() : '';
     const err = $('#auth-error');
-    const hint = $('#code-hint');
     if (!email) { err.textContent = '请先填写邮箱'; err.classList.add('show'); return; }
-    sendBtn.dataset.loading = 'true';
+    regSendBtn.dataset.loading = 'true';
     try {
       const r = await api('/api/auth/email/code', { method: 'POST', body: { email } });
-      const interval = (r && r.interval) || 60;
-      if (hint) hint.textContent = `验证码已发送，${Math.round((r.expires_in || 300) / 60)} 分钟内有效。`;
-      let left = interval;
-      sendBtn.disabled = true;
-      sendBtn.textContent = `${left}s 后重发`;
+      let left = (r && r.interval) || 60;
+      regSendBtn.disabled = true; regSendBtn.textContent = `${left}s 后重发`;
       const timer = setInterval(() => {
         left -= 1;
-        if (left <= 0) {
-          clearInterval(timer); sendBtn.disabled = false; sendBtn.textContent = '获取验证码';
-        } else { sendBtn.textContent = `${left}s 后重发`; }
+        if (left <= 0) { clearInterval(timer); regSendBtn.disabled = false; regSendBtn.textContent = '获取验证码'; }
+        else { regSendBtn.textContent = `${left}s 后重发`; }
       }, 1000);
     } catch (ex) {
       err.textContent = ex.message; err.classList.add('show');
-    } finally { sendBtn.dataset.loading = 'false'; }
+    } finally { regSendBtn.dataset.loading = 'false'; }
   });
 }
 
@@ -595,9 +571,15 @@ function navItems() {
   }
   if (state.me) {
     items.push({ route: 'wallet', label: '钱包', icon: 'wallet' });
+    items.push({ route: 'messages', label: '消息', icon: 'mail',
+                 badge: state.me.unread_messages || 0 });
+    const site = state.site || {};
+    if (site.checkin_enabled) items.push({ route: 'checkin', label: '签到', icon: 'calendar' });
+    if (site.lottery_enabled) items.push({ route: 'lottery', label: '抽奖', icon: 'gift' });
   }
-  if (state.me && (state.me.voucher_count || 0) > 0) {
-    items.push({ route: 'grants', label: '我的券', icon: 'ticket' });
+  if (state.me) {
+    items.push({ route: 'grants', label: '我的券', icon: 'ticket',
+                 badge: state.me.voucher_count || 0 });
   }
   if (state.me && state.me.role === 'admin') {
     items.push(
@@ -615,6 +597,7 @@ function navItems() {
       { route: 'admin-payments', label: '支付设置', icon: 'creditCard' },
       { route: 'admin-email', label: '邮箱登录', icon: 'mail' },
       { route: 'admin-limits', label: '限流', icon: 'shield' },
+      { route: 'admin-daily', label: '签到/抽奖', icon: 'gift' },
       { route: 'admin-storage', label: '存储与默认', icon: 'database' },
       { route: 'admin-tasks', label: '任务', icon: 'list' },
       { route: 'settings', label: '设置', icon: 'settings' },
@@ -666,12 +649,10 @@ function renderShell() {
     <nav class="mobile-nav">
       ${mobileLink({ route: 'dashboard', label: '概览', icon: 'home' }, current)}
       ${mobileLink({ route: 'files', label: '文件', icon: 'folder' }, current)}
-      <button class="mnav-add" data-act="open-submit" aria-label="提交链接">${icon('plus')}</button>
       ${me.plans_enabled ? mobileLink({ route: 'plans', label: '套餐', icon: 'wallet' }, current) : ''}
-      ${me.role === 'admin'
-        ? mobileLink({ route: 'admin', label: '管理', icon: 'shield' }, current)
-        : mobileLink({ route: 'account', label: '我的', icon: 'user' }, current)}
-      ${me.role === 'admin' ? mobileLink({ route: 'account', label: '我的', icon: 'user' }, current) : ''}
+      ${mobileLink({ route: 'messages', label: '消息', icon: 'mail', badge: me.unread_messages || 0 }, current)}
+      ${mobileLink({ route: me.role === 'admin' ? 'account' : 'account', label: '我的', icon: 'user' }, current)}
+      <button class="mnav-more" data-act="mobile-more" aria-label="更多">${icon('grid')}<span>更多</span></button>
     </nav>`;
   applyTheme(state.theme);
   router();
@@ -682,7 +663,8 @@ function navLink(n, current) {
   return `<a class="nav-item ${current === n.route ? 'active' : ''}" href="#/${n.route}">${icon(n.icon)}<span>${n.label}</span>${badge}</a>`;
 }
 function mobileLink(n, current) {
-  return `<a href="#/${n.route}" class="${current === n.route ? 'active' : ''}">${icon(n.icon)}<span>${n.label}</span></a>`;
+  const badge = n.badge ? `<span class="nav-badge">${n.badge}</span>` : '';
+  return `<a href="#/${n.route}" class="${current === n.route ? 'active' : ''}">${icon(n.icon)}<span>${n.label}</span>${badge}</a>`;
 }
 
 function setRoute(route) {
@@ -715,6 +697,10 @@ function router() {
   else if (route === 'grants') renderMyGrants();
   else if (route === 'orders') renderMyOrders();
   else if (route === 'wallet') renderWallet();
+  else if (route === 'messages') renderMessages();
+  else if (route === 'checkin') renderCheckin();
+  else if (route === 'lottery') renderLottery();
+  else if (route === 'admin-daily' && isAdmin()) renderAdminDaily();
   else if (route === 'admin-refunds' && isAdmin()) renderAdminRefunds();
   else if (route === 'admin-payments' && isAdmin()) renderAdminPayments();
   else if (route === 'admin-email' && isAdmin()) renderAdminEmail();
@@ -777,7 +763,7 @@ function taskRow(t, opts = {}) {
       ${active ? `<div class="progress ${color}"><span style="width:${pct}%"></span></div>
         <div class="task-progress-meta"><span>${esc(t.message || statusText(t.status))} ${t.progress ? `· ${t.progress}%` : ''}</span><span class="speed">${fmtSpeed(t.speed_bps)}</span></div>` : ''}
       ${t.status === 'failed' && t.error ? `<div class="task-progress-meta"><span style="color:var(--rose)">${esc(t.error)}</span></div>` : ''}
-      ${t.status === 'ready' ? `<div class="task-progress-meta"><span>${fmtBytes(t.total_bytes)} · 已缓存到 NAS</span><span>${countdown(t.expires_at)}清理</span></div>` : ''}
+      ${t.status === 'ready' ? `<div class="task-progress-meta"><span>${fmtBytes(t.total_bytes)} · 已缓存到服务器</span><span>${countdown(t.expires_at)}清理</span></div>` : ''}
     </div>
     <div class="task-actions">
       ${t.status === 'ready' ? `<a class="btn btn-primary btn-sm" href="/api/tasks/${esc(t.id)}/download" title="下载">${icon('download')}<span class="btn-label">下载</span></a>` : ''}
@@ -875,10 +861,10 @@ async function renderDashboard() {
     </div>
     <div class="section-head mt28"><div class="section-title">${icon('refresh')}进行中的任务</div><a class="btn btn-ghost btn-sm" href="#/files">全部文件 ${icon('chevronRight')}</a></div>
     <div class="card card-pad" id="live-tasks">
-      ${active.length ? active.map((t) => taskRow(t)).join('') : emptyState('inbox', '当前没有进行中的任务', '粘贴一个分享链接，NAS 会在后台自动转存并下载。')}
+      ${active.length ? active.map((t) => taskRow(t)).join('') : emptyState('inbox', '当前没有进行中的任务', '粘贴一个分享链接，服务器会在后台自动转存并下载。')}
     </div>
     <div class="section-head mt28"><div class="section-title">${icon('folder')}最近可下载</div><a class="btn btn-ghost btn-sm" href="#/files">查看全部 ${icon('chevronRight')}</a></div>
-    ${ready.length ? `<div class="file-card-grid">${ready.map((t) => fileCard(t)).join('')}</div>` : `<div class="card">${emptyState('archive', '还没有可下载的文件', '任务完成后，文件会先保存在 NAS，再出现在这里。')}</div>`}`;
+    ${ready.length ? `<div class="file-card-grid">${ready.map((t) => fileCard(t)).join('')}</div>` : `<div class="card">${emptyState('archive', '还没有可下载的文件', '任务完成后，文件会先保存在服务器，再出现在这里。')}</div>`}`;
   startLive();
 }
 
@@ -902,7 +888,7 @@ async function renderFiles() {
   ];
   $('#view').innerHTML = `
     <div class="page-head rise">
-      <div><div class="eyebrow">LIBRARY</div><h1 class="page-title">我的文件</h1><div class="page-desc">任务完成后文件缓存在 NAS 上，可直接下载或整包取回。到期会自动清理。</div></div>
+      <div><div class="eyebrow">LIBRARY</div><h1 class="page-title">我的文件</h1><div class="page-desc">任务完成后文件缓存在服务器上，可直接下载或整包取回。到期会自动清理。</div></div>
       <button class="btn btn-primary" data-act="open-submit">${icon('plus')}提交链接</button>
     </div>
     <div class="row wrap" style="justify-content:space-between;margin-bottom:16px">
@@ -924,7 +910,7 @@ async function renderFiles() {
     const target = $('#file-list');
     if (!target) return;
     if (!list.length) {
-      target.innerHTML = `<div class="card">${emptyState('folder', q ? '没有匹配的文件' : '这里还是空的', q ? '换个关键词试试。' : '提交一个分享链接，NAS 会自动帮你下载。')}</div>`;
+      target.innerHTML = `<div class="card">${emptyState('folder', q ? '没有匹配的文件' : '这里还是空的', q ? '换个关键词试试。' : '提交一个分享链接，服务器会自动帮你下载。')}</div>`;
       return;
     }
     target.innerHTML = `<div class="file-card-grid">${list.map((t) => fileCard(t)).join('')}</div>`;
@@ -957,6 +943,8 @@ function renderAccount() {
       <div class="card profile-hero">
         <div class="avatar avatar-lg ${me.role === 'admin' ? 'indigo' : ''}">${esc(initials(me.username))}</div>
         <div class="grow"><div class="name">${esc(me.username)}</div><div class="sub">${me.role === 'admin' ? '管理员' : '普通用户'} · 加入于 ${fmtDate(me.created_at)}</div>
+          ${me.email ? `<div class="sub" style="margin-top:6px">邮箱 ${esc(me.email)} ${me.email_verified ? '<span class="badge badge-green" style="margin-left:6px">已验证</span>' : '<span class="badge badge-amber" style="margin-left:6px">未验证</span>'}</div>
+            ${me.email_verified ? '' : `<button class="btn btn-sm" data-act="verify-email" style="margin-top:6px">${icon('mail')}验证邮箱</button>`}` : ''}
           <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
             ${(me.allowed_providers || []).map((p) => providerBadge(p)).join('')}
           </div>
@@ -992,7 +980,7 @@ function renderAccount() {
         <div class="card-body">
           <div class="switch-row"><div><div class="sr-title">深色 / 浅色主题</div><div class="sr-desc">跟随系统或手动切换，设置会保存在本机。</div></div><button class="btn btn-sm" data-act="theme"><span data-theme-icon></span><span class="btn-label">切换主题</span></button></div>
           <div class="switch-row"><div><div class="sr-title">退出登录</div><div class="sr-desc">退出后需要重新输入账号密码。</div></div><button class="btn btn-sm btn-danger" data-act="logout">${icon('logout')}退出</button></div>
-          <div class="switch-row"><div><div class="sr-title">应用信息</div><div class="sr-desc">云盘共享 v${esc(state.site?.version || '1.0.0')} · 数据仅保存在本机 NAS。</div></div></div>
+          <div class="switch-row"><div><div class="sr-title">应用信息</div><div class="sr-desc">云盘共享 v${esc(state.site?.version || '1.0.0')} · 数据仅保存在本机服务器。</div></div></div>
         </div>
       </div>
     </div>`;
@@ -1052,7 +1040,7 @@ async function openSubmitModal(provider) {
     <div id="submit-body" class="tab-body"></div>`;
   const m = openModal({
     title: '提交下载任务',
-    sub: 'NAS 会先把文件转存/下载到本机，完成后再提供给你。',
+    sub: '服务器会先把文件转存/下载到本机，完成后再提供给你。',
     body,
     foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="submit-go">${icon('download')}<span class="btn-label">开始下载</span></button>`,
     wide: true,
@@ -1084,7 +1072,7 @@ function renderSubmitBody(root) {
           <button class="btn" id="wd-browse">${icon('folder')}浏览</button></div>
           <div class="hint">从 WebDAV 根目录开始，不包含前导斜杠。</div>
         </div>
-        <div class="notice info">${icon('info')}<div>WebDAV 任务同样会先下载到 NAS 缓存，再提供网页下载。</div></div>
+        <div class="notice info">${icon('info')}<div>WebDAV 任务同样会先下载到服务器缓存，再提供网页下载。</div></div>
       </div>` : `<div class="notice">${icon('alert')}<div>管理员还没有配置可用的 WebDAV 账号。</div></div>`;
     if (accounts.length) {
       root.querySelector('#wd-browse').addEventListener('click', () => {
@@ -1110,7 +1098,7 @@ function renderSubmitBody(root) {
       <div class="field"><label>提取码 <span class="label-hint">（没有可留空）</span></label>
         <input class="input" id="share-passcode" maxlength="16" placeholder="4 位提取码" autocomplete="off" style="max-width:200px">
       </div>
-      <div class="notice info">${icon('shield')}<div>${p === 'pan123' || p === 'baidu_fnos' ? '服务器会直接从分享链接下载到 NAS；不会在你的网盘里创建中转目录。' : '服务器会用管理员账号把分享转存到云端临时目录，下载完成后自动删除；整个过程只从 NAS 发起。'}</div></div>
+      <div class="notice info">${icon('shield')}<div>${p === 'pan123' || p === 'baidu_fnos' ? '服务器会直接从分享链接下载到服务器；不会在你的网盘里创建中转目录。' : '服务器会先把分享转存到临时目录，下载完成后自动删除；整个过程只从服务器发起。'}</div></div>
     </div>`;
 }
 
@@ -1186,7 +1174,7 @@ async function submitTask() {
   try {
     const task = await api('/api/tasks', { method: 'POST', body });
     closeModal();
-    toast('任务已创建，NAS 正在后台处理', 'success');
+    toast('任务已创建，服务器正在后台处理', 'success');
     location.hash = '#/files';
     if (state.route === 'files') renderFiles();
   } catch (e) { toast(e.message, 'error'); }
@@ -1278,7 +1266,7 @@ async function openTaskDetail(taskId) {
       ${active ? `<div class="progress ${task.status === 'downloading' ? '' : 'indigo'}"><span style="width:${pct}%"></span></div>
         <div class="task-progress-meta"><span>${esc(task.message || statusText(task.status))}</span><span class="speed">${fmtSpeed(task.speed_bps)}</span></div>` : ''}
       ${task.status === 'failed' ? `<div class="notice" style="margin-top:12px">${icon('alert')}<div>${esc(task.error || '任务失败')}</div></div>` : ''}
-      ${task.status === 'ready' ? `<div class="notice ok" style="margin-top:12px">${icon('checkCircle')}<div>文件已缓存在 NAS。请在本站下载，链接在缓存到期前有效。</div></div>` : ''}
+      ${task.status === 'ready' ? `<div class="notice ok" style="margin-top:12px">${icon('checkCircle')}<div>文件已缓存在服务器。请在本站下载，链接在缓存到期前有效。</div></div>` : ''}
       <div class="divider"></div>
       <div class="row-between" style="margin-bottom:6px"><div class="section-title" style="font-size:13px">${icon('file')}文件列表</div>${task.status === 'ready' ? (files.length === 1 ? `<a class="btn btn-sm btn-primary" href="/api/files/${esc(files[0].id)}/download">${icon('download')}下载文件</a>` : `<a class="btn btn-sm btn-primary" href="/api/tasks/${esc(task.id)}/zip">${icon('archive')}打包下载</a>`) : ''}</div>
       <div style="max-height:340px;overflow:auto">${files.length ? files.map((f) => `
@@ -1390,7 +1378,8 @@ async function renderAdminOverview() {
       <a class="card admin-link" href="#/accounts"><span class="admin-link-icon" style="color:var(--accent)">${icon('server')}</span><span><b>网盘账号</b><small>扫码 / Cookie</small></span></a>
       <a class="card admin-link" href="#/admin-tasks"><span class="admin-link-icon" style="color:var(--blue)">${icon('list')}</span><span><b>任务管理</b><small>重试 / 清理</small></span></a>
       <a class="card admin-link" href="#/admin-refunds"><span class="admin-link-icon" style="color:var(--amber)">${icon('wallet')}</span><span><b>退款 / 充值</b><small>审批退款 · 确认充值</small></span></a>
-      <a class="card admin-link" href="#/admin-grants"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>赠送券</b><small>容量券 / 高速券</small></span></a>
+      <a class="card admin-link" href="#/admin-grants"><span class="admin-link-icon" style="color:var(--amber)">${icon('ticket')}</span><span><b>赠送券</b><small>容量 / 余额 / 高速</small></span></a>
+      <a class="card admin-link" href="#/admin-daily"><span class="admin-link-icon" style="color:var(--accent)">${icon('gift')}</span><span><b>签到 / 抽奖</b><small>开关 · 奖励 · 奖项</small></span></a>
       <a class="card admin-link" href="#/admin-announcements"><span class="admin-link-icon" style="color:var(--blue)">${icon('bell')}</span><span><b>公告</b><small>登录弹窗 / 倒计时</small></span></a>
       <a class="card admin-link" href="#/admin-plans"><span class="admin-link-icon" style="color:var(--accent)">${icon('wallet')}</span><span><b>套餐管理</b><small>容量 / 限时 / 价格</small></span></a>
       <a class="card admin-link" href="#/admin-orders"><span class="admin-link-icon" style="color:var(--green)">${icon('list')}</span><span><b>订单审核</b><small>${data.pending_orders ? `${data.pending_orders} 笔待确认` : '确认到账 / 开通'}</small></span></a>
@@ -1459,7 +1448,7 @@ async function renderAdminAccounts() {
   }
   if (seq !== state.renderSeq) return;
   $('#view').innerHTML = `
-    ${adminHead('STORAGE', '网盘账号', '管理员在这里接入夸克、百度网盘、123 云盘和 WebDAV。所有用户任务都复用这些账号，从 NAS 统一出口下载。', `<button class="btn btn-primary" data-act="account-add">${icon('plus')}添加账号</button>`)}
+    ${adminHead('STORAGE', '网盘账号', '管理员在这里接入夸克、百度网盘、123 云盘和 WebDAV。所有用户任务都复用这些账号，从服务器统一出口下载。', `<button class="btn btn-primary" data-act="account-add">${icon('plus')}添加账号</button>`)}
     ${accounts.length ? `<div class="grid g3">${accounts.map((a) => accountCard(a)).join('')}</div>` : `<div class="card">${emptyState('server', '还没有网盘账号', '添加一个夸克 / 百度 / 123 账号或 WebDAV 服务，用户才能提交任务。')}</div>`}
     <div class="notice info mt16">${icon('shield')}<div><b>安全提示：</b>Cookie 和飞牛联动登录态只在本机加密/只读使用，接口只返回昵称、容量等摘要。建议优先使用扫码或飞牛百度网盘联动；账号异常时重新扫码或打开百度网盘应用刷新登录。</div></div>`;
 }
@@ -1520,7 +1509,7 @@ function openAccountModal(account = null) {
           box.innerHTML = `<div class="stack" style="gap:12px">
             <div class="field"><label>123 云盘账号</label><input class="input" id="acc-pan123-user" placeholder="手机号或邮箱" value="${esc(ed.username || '')}"></div>
             <div class="field"><label>密码</label><input class="input" type="password" id="acc-pan123-pass" placeholder="${ed.has_password ? '留空保持不变' : ''}"></div>
-            <div class="hint">账号仅用于获取分享下载直链。用户提交 123 分享链接后，由 NAS 直接下载，不会转存到你的 123 网盘。</div>
+            <div class="hint">账号仅用于获取分享下载直链。用户提交 123 分享链接后，由服务器直接下载，不会转存到你的 123 网盘。</div>
           </div>`;
         } else if (type === 'baidu_fnos') {
           const ed = account?.editable || {};
@@ -1528,7 +1517,7 @@ function openAccountModal(account = null) {
             <div class="notice info">${icon('link')}<div><b>使用飞牛官方百度网盘 App 的 P2P 下载。</b>需要填写飞牛 fnOS 登录 Cookie，不是百度网盘 Cookie。</div></div>
             <div class="field"><label>飞牛地址</label><input class="input" id="acc-fnos-url" value="${esc(ed.fnos_url || 'http://127.0.0.1:1000')}" placeholder="http://127.0.0.1:1000"></div>
             <div class="field"><label>fnOS Cookie</label><textarea class="textarea" id="acc-fnos-cookie" placeholder="${ed.has_cookie ? '已保存，留空保持不变' : '复制浏览器 Cookie，例如 ost=...'}">${isEdit ? '' : ''}</textarea>
-              <div class="hint">登录飞牛 NAS 网页时<b>勾选「保持登录」</b>，再打开「百度网盘」应用 → F12 → Application/存储 → Cookies → 复制 <code class="inline-code">ost</code> 的值，粘贴为 <code class="inline-code">ost=...</code>。<br>勾选「保持登录」的 Cookie 有效期约 24 小时；没勾选只能维持几小时。后台每 10 分钟会自动探活一次。</div>
+              <div class="hint">登录飞牛系统网页时<b>勾选「保持登录」</b>，再打开「百度网盘」应用 → F12 → Application/存储 → Cookies → 复制 <code class="inline-code">ost</code> 的值，粘贴为 <code class="inline-code">ost=...</code>。<br>勾选「保持登录」的 Cookie 有效期约 24 小时；没勾选只能维持几小时。后台每 10 分钟会自动探活一次。</div>
             </div>
             <div class="field"><label>临时下载目录</label><input class="input" id="acc-fnos-dir" value="${esc(ed.fnos_download_dir || '/vol1/1000/下载/暂存/CloudShare')}" placeholder="/vol1/1000/下载/暂存/CloudShare">
               <div class="hint">官方百度网盘 App 会把文件下载到这里，CloudShare 再复制到任务缓存。必须是飞牛用户文件空间里的目录，默认 /vol1/1000/下载/暂存/CloudShare 由安装脚本自动创建并授权。</div>
@@ -1683,7 +1672,7 @@ async function renderAdminUsers() {
       <tbody>${users.map((u) => `<tr>
         <td><div class="user-cell"><div class="avatar ${u.role === 'admin' ? 'indigo' : ''}">${esc(initials(u.username))}</div>
           <div><div style="font-weight:600">${esc(u.username)}${u.role === 'admin' ? ' <span class="badge badge-indigo" style="margin-left:4px">管理员</span>' : ''}</div><div class="tiny muted">${u.task_count} 个任务</div>
-            <div class="mobile-user-action"><button class="btn btn-sm" data-user-balance="${u.id}">${icon('wallet')}赠余额</button><button class="btn btn-sm" data-user-grant="${u.id}">${icon('ticket')}赠券</button><button class="btn btn-sm btn-primary" data-user-edit="${u.id}">${icon('settings')}设置限额</button></div>
+            <div class="mobile-user-action"><button class="btn btn-sm" data-user-message="${u.id}">${icon('mail')}私信</button><button class="btn btn-sm" data-user-balance="${u.id}">${icon('wallet')}赠余额</button><button class="btn btn-sm" data-user-grant="${u.id}">${icon('ticket')}赠券</button><button class="btn btn-sm btn-primary" data-user-edit="${u.id}">${icon('settings')}设置限额</button></div>
           </div></div></td>
         <td><div class="row" style="gap:4px;flex-wrap:wrap">${(u.allowed_providers || []).map((p) => providerBadge(p)).join('') || '<span class="muted tiny">无</span>'}</div></td>
         <td style="min-width:150px"><div class="row-between tiny"><span>${fmtBytes(u.usage.used_bytes)}</span><span class="muted">${u.usage.quota_bytes ? fmtBytes(u.usage.quota_bytes) : '不限'}</span></div>
@@ -1692,7 +1681,7 @@ async function renderAdminUsers() {
         <td class="nowrap mono">¥${((u.balance_cents || 0) / 100).toFixed(2)}</td>
         <td><span class="badge ${u.enabled ? 'badge-green' : 'badge-rose'} badge-dot">${u.enabled ? '正常' : '已禁用'}</span></td>
         <td class="nowrap muted small">${fmtDate(u.created_at)}</td>
-        <td class="th-right"><div class="table-actions"><button class="btn btn-ghost btn-sm" data-user-balance="${u.id}" title="赠送余额">${icon('wallet')}</button><button class="btn btn-ghost btn-sm" data-user-grant="${u.id}" title="赠送券">${icon('ticket')}</button><button class="btn btn-ghost btn-sm" data-user-edit="${u.id}">${icon('edit')}</button><button class="btn btn-ghost btn-sm" data-user-delete="${u.id}">${icon('trash')}</button></div></td>
+        <td class="th-right"><div class="table-actions"><button class="btn btn-ghost btn-sm" data-user-message="${u.id}" title="发私信">${icon('mail')}</button><button class="btn btn-ghost btn-sm" data-user-balance="${u.id}" title="赠送余额">${icon('wallet')}</button><button class="btn btn-ghost btn-sm" data-user-grant="${u.id}" title="赠送券">${icon('ticket')}</button><button class="btn btn-ghost btn-sm" data-user-edit="${u.id}">${icon('edit')}</button><button class="btn btn-ghost btn-sm" data-user-delete="${u.id}">${icon('trash')}</button></div></td>
       </tr>`).join('')}</tbody></table></div></div>`;
 }
 
@@ -1708,14 +1697,14 @@ function openUserModal(user = null) {
       <div class="row wrap" style="gap:6px">${['quark', 'baidu', 'baidu_fnos', 'pan123', 'webdav'].map((p) => `<label class="check"><input type="checkbox" data-provider="${p}" ${selected.has(p) ? 'checked' : ''}> ${providerLabel(p)}</label>`).join('')}</div>
     </div>
     <div class="field-row mt12">
-      <div class="field"><label>容量 · 入库（GB，0 为不限）</label><input class="input" type="number" step="0.1" min="0" id="u-quota" value="${user ? (user.quota_bytes ? fmtGB(user.quota_bytes) : '0') : '20'}"><div class="hint">网盘 → NAS 的转存量，落盘时扣。</div></div>
+      <div class="field"><label>容量 · 入库（GB，0 为不限）</label><input class="input" type="number" step="0.1" min="0" id="u-quota" value="${user ? (user.quota_bytes ? fmtGB(user.quota_bytes) : '0') : '20'}"><div class="hint">网盘 → 服务器 的转存量，落盘时扣。</div></div>
       <div class="field"><label>余额（元，正数增加 / 负数扣减）</label>
         <div class="row" style="gap:8px">
           <input class="input" type="number" step="0.01" id="u-balance" value="0" style="flex:1">
           <span class="badge" style="align-self:center">当前 ¥${user ? ((user.balance_cents || 0) / 100).toFixed(2) : '0.00'}</span>
         </div>
         <div class="hint">保存后会记一条「管理员调整」流水；留 0 表示不调整。</div></div>
-      <div class="field"><label>下载容量 · 出库（GB，0 为不限）</label><input class="input" type="number" step="0.01" min="0" id="u-egress" value="${user ? (user.egress_bytes ? fmtGB(user.egress_bytes) : '0') : '0'}"><div class="hint">NAS → 用户浏览器的传输量，按实际发送字节扣。</div></div>
+      <div class="field"><label>下载容量 · 出库（GB，0 为不限）</label><input class="input" type="number" step="0.01" min="0" id="u-egress" value="${user ? (user.egress_bytes ? fmtGB(user.egress_bytes) : '0') : '0'}"><div class="hint">服务器 → 用户浏览器的传输量，按实际发送字节扣。</div></div>
       <div class="field"><label>周期天数（0 = 长期不重置）</label><input class="input" type="number" min="0" max="3650" id="u-period" value="${user ? (user.quota_days || 0) : 30}"><div class="hint">按天数循环，到期自动归零重新计算已用配额。</div></div>
     </div>
     <div class="field-row mt12">
@@ -1858,7 +1847,7 @@ async function renderAdminTasks() {
   catch (e) { $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return; }
   if (seq !== state.renderSeq) return;
   $('#view').innerHTML = `
-    ${adminHead('TASKS', '任务管理', '查看所有用户的任务；失败任务可重试，缓存会占用 NAS 空间。', `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
+    ${adminHead('TASKS', '任务管理', '查看所有用户的任务；失败任务可重试，缓存会占用服务器空间。', `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
     <div class="segmented" style="margin-bottom:16px">${statuses.map((s) => `<button data-admin-status="${s.key}" class="${state.adminTaskFilter === s.key ? 'active' : ''}">${s.label}</button>`).join('')}</div>
     <div class="card"><div class="table-wrap"><table class="table">
       <thead><tr><th>用户</th><th>任务</th><th>网盘</th><th>状态</th><th>大小</th><th>进度</th><th>时间</th><th class="th-right">操作</th></tr></thead>
@@ -1974,7 +1963,7 @@ async function renderAdminStorage() {
       <div class="card"><div class="card-head"><div class="section-title">${icon('users')}默认限额</div></div><div class="card-body stack" style="gap:14px">
         <div class="field-row"><div class="field"><label>默认容量 · 入库（GB）</label><input class="input" type="number" min="0" step="0.1" data-set="default_quota_bytes" data-kind="gb" value="${s.default_quota_bytes ? fmtGB(s.default_quota_bytes) : 0}"></div>
           <div class="field"><label>周期天数（0 = 长期）</label><input class="input" type="number" min="0" max="3650" data-set="default_quota_days" data-kind="num" value="${s.default_quota_days ?? 30}"></div></div>
-        <div class="field"><label>默认下载容量 · 出库（GB，0 不限）</label><input class="input" type="number" min="0" step="0.01" data-set="default_egress_bytes" data-kind="gb" value="${s.default_egress_bytes ? fmtGB(s.default_egress_bytes) : 0}"><div class="hint">NAS → 用户的传输额度，按周期归零。</div></div>
+        <div class="field"><label>默认下载容量 · 出库（GB，0 不限）</label><input class="input" type="number" min="0" step="0.01" data-set="default_egress_bytes" data-kind="gb" value="${s.default_egress_bytes ? fmtGB(s.default_egress_bytes) : 0}"><div class="hint">服务器 → 用户的传输额度，按周期归零。</div></div>
         <div class="field-row"><div class="field"><label>默认限速（KB/s）</label><input class="input" type="number" min="0" data-set="default_speed_kbps" data-kind="num" value="${s.default_speed_kbps || 0}"></div>
           <div class="field"><label>默认并发</label><input class="input" type="number" min="0" data-set="default_max_tasks" data-kind="num" value="${s.default_max_tasks || 2}"></div></div>
         <div class="field"><label>默认保留天数</label><input class="input" type="number" min="1" max="3650" data-set="default_retention_days" data-kind="num" value="${s.default_retention_days || 7}"></div>
@@ -2082,6 +2071,7 @@ async function renderAdminEmail() {
     <div class="grid g2">
       <div class="card"><div class="card-head"><div class="section-title">${icon('mail')}SMTP</div></div><div class="card-body stack" style="gap:14px">
         <div class="switch-row"><div><div class="sr-title">开启邮箱验证码登录</div><div class="sr-desc">登录页会出现「邮箱验证」入口；未注册邮箱按注册模式自动建号。</div></div><label class="switch"><input type="checkbox" data-set="email_login_enabled" data-kind="check" ${s.email_login_enabled ? 'checked' : ''}></label></div>
+        <div class="switch-row"><div><div class="sr-title">注册时必须验证邮箱</div><div class="sr-desc">开启后注册需填邮箱并输入验证码；关闭后邮箱选填、可不验证先注册，之后在账户页补验证。</div></div><label class="switch"><input type="checkbox" data-set="register_email_verify" data-kind="check" ${s.register_email_verify ? 'checked' : ''}></label></div>
         <div class="field-row"><div class="field"><label>SMTP 服务器</label><input class="input" data-set="smtp_host" data-kind="trim" value="${esc(s.smtp_host || '')}" placeholder="smtp.qq.com"></div>
           <div class="field"><label>端口</label><input class="input" type="number" data-set="smtp_port" data-kind="num" value="${s.smtp_port || 465}"></div></div>
         <div class="field-row"><div class="field"><label>加密方式</label><select class="select" data-set="smtp_security">
@@ -2103,6 +2093,9 @@ async function renderAdminEmail() {
         <div class="field-row"><div class="field"><label>验证码有效期（秒）</label><input class="input" type="number" min="60" data-set="email_code_ttl" data-kind="num" value="${s.email_code_ttl || 300}"></div>
           <div class="field"><label>同邮箱发送间隔（秒）</label><input class="input" type="number" min="30" data-set="email_send_interval" data-kind="num" value="${s.email_send_interval || 60}"></div></div>
         <div class="field"><label>同邮箱每小时最多发送</label><input class="input" type="number" min="0" data-set="email_hour_limit" data-kind="num" value="${s.email_hour_limit || 5}"><div class="hint">0 = 不限。</div></div>
+        <div class="field-row"><div class="field"><label>验证邮箱奖励：转存容量（GB，0 = 不奖）</label><input class="input" type="number" min="0" step="0.1" data-set="email_verify_reward_bytes" data-kind="gb" value="${s.email_verify_reward_bytes ? (s.email_verify_reward_bytes / 1073741824).toFixed(2) : 0}"></div>
+          <div class="field"><label>验证邮箱奖励：下载流量（GB，0 = 不奖）</label><input class="input" type="number" min="0" step="0.1" data-set="email_verify_reward_egress_bytes" data-kind="gb" value="${s.email_verify_reward_egress_bytes ? (s.email_verify_reward_egress_bytes / 1073741824).toFixed(2) : 0}"></div></div>
+        <div class="hint" style="margin-top:-6px">用户首次主动验证邮箱后，自动发放对应券，需到「我的券」点击使用才生效。</div>
       </div></div>
     </div>`;
 }
@@ -2214,7 +2207,7 @@ function startLive() {
         const tasks = await api('/api/tasks?limit=8');
         const active = tasks.filter((t) => ['pending', 'resolving', 'transferring', 'downloading'].includes(t.status));
         const box = $('#live-tasks');
-        if (box) box.innerHTML = active.length ? active.map((t) => taskRow(t)).join('') : emptyState('inbox', '当前没有进行中的任务', '粘贴一个分享链接，NAS 会在后台自动转存并下载。');
+        if (box) box.innerHTML = active.length ? active.map((t) => taskRow(t)).join('') : emptyState('inbox', '当前没有进行中的任务', '粘贴一个分享链接，服务器会在后台自动转存并下载。');
       } catch (e) { /* ignore */ }
     } else if (state.route === 'files' && state.filesPainter) {
       try {
@@ -2265,8 +2258,8 @@ document.addEventListener('click', async (e) => {
   if (smtpTest) {
     e.preventDefault();
     const box = $('#smtp-test-result');
-    const to = ($('#s-smtp-test-to') || {}).value || '';
-    if (!to.trim()) { if (box) box.textContent = '请先填写收件邮箱'; return; }
+    const to = ($('#smtp-test-to') || {}).value || '';
+    if (!to.trim()) { if (box) box.textContent = '请先填写收件邮箱'; toast('请先填写收件邮箱', 'error'); return; }
     smtpTest.dataset.loading = 'true';
     if (box) box.textContent = '正在发送…';
     try {
@@ -2311,6 +2304,109 @@ document.addEventListener('click', async (e) => {
       body: `<div class="legal-body" style="max-height:60vh;border:1px solid var(--line);border-radius:12px;padding:12px">${esc(docs.terms.body).replace(/\n/g, '<br>')}</div>`,
       foot: `<button class="btn btn-ghost" data-modal-close>关闭</button>`,
     });
+    return;
+  }
+  const msgRead = e.target.closest('[data-msg-read]');
+  if (msgRead) {
+    try { await api(`/api/messages/${msgRead.dataset.msgRead}/read`, { method: 'POST' }); await refreshMe(); renderMessages(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const giftClaim = e.target.closest('[data-gift-claim]');
+  if (giftClaim) {
+    giftClaim.dataset.loading = 'true';
+    try {
+      await api(`/api/grants/${giftClaim.dataset.giftClaim}/claim`, { method: 'POST' });
+      toast('已领取，请点击「使用」生效', 'success');
+      if (state.route === 'grants') renderMyGrants(); else renderMessages();
+    } catch (err) { toast(err.message, 'error'); giftClaim.dataset.loading = 'false'; }
+    return;
+  }
+  const giftUse = e.target.closest('[data-gift-use]');
+  if (giftUse) {
+    giftUse.dataset.loading = 'true';
+    try {
+      await api(`/api/grants/${giftUse.dataset.giftUse}/activate`, { method: 'POST' });
+      toast('券已生效', 'success');
+      await refreshMe();
+      if (state.route === 'grants') renderMyGrants(); else renderMessages();
+    } catch (err) { toast(err.message, 'error'); giftUse.dataset.loading = 'false'; }
+    return;
+  }
+  const mobileMore = e.target.closest('[data-act="mobile-more"]');
+  if (mobileMore) {
+    e.preventDefault();
+    const links = navItems().filter((n) => !['dashboard', 'files'].includes(n.route));
+    openModal({
+      title: '全部功能',
+      body: `<div class="stack" style="gap:8px">${links.map((n) => `<a class="btn btn-block" href="#/${n.route}" style="justify-content:flex-start" data-modal-close>${icon(n.icon)}${n.label}${n.badge ? `<span class="nav-badge" style="margin-left:auto">${n.badge}</span>` : ''}</a>`).join('')}</div>`,
+      foot: '',
+    });
+    return;
+  }
+  const msgReadAll = e.target.closest('[data-act="messages-read-all"]');
+  if (msgReadAll) {
+    e.preventDefault();
+    try { await api('/api/messages/read-all', { method: 'POST' }); await refreshMe(); renderMessages(); }
+    catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const checkinDo = e.target.closest('[data-act="checkin-do"]');
+  if (checkinDo) {
+    e.preventDefault();
+    checkinDo.dataset.loading = 'true';
+    try {
+      const r = await api('/api/checkin', { method: 'POST' });
+      toast(`签到成功，奖励 ${r.reward_text}`, 'success');
+      renderCheckin();
+    } catch (e) { toast(e.message, 'error'); checkinDo.dataset.loading = 'false'; }
+    return;
+  }
+  const prizeAdd = e.target.closest('[data-act="prize-add"]');
+  if (prizeAdd) {
+    e.preventDefault();
+    state.lotteryPrizes = state.lotteryPrizes || [];
+    state.lotteryPrizes.push({ id: -Date.now(), name: '谢谢参与', bytes: 0, egress_bytes: 0, weight: 10, enabled: true });
+    paintPrizeRows();
+    return;
+  }
+  const prizeDel = e.target.closest('[data-prize-del]');
+  if (prizeDel) {
+    state.lotteryPrizes = (state.lotteryPrizes || []).filter((p) => String(p.id) !== String(prizeDel.dataset.prizeDel));
+    paintPrizeRows();
+    return;
+  }
+  const prizesSave = e.target.closest('[data-act="prizes-save"]');
+  if (prizesSave) {
+    const prizes = (state.lotteryPrizes || []).map((p) => ({
+      name: p.name, bytes: p.bytes, weight: p.weight, enabled: p.enabled, sort: p.sort,
+    }));
+    // 从输入框读取最新值
+    const rows = Array.from(document.querySelectorAll('#prize-rows tr'));
+    const next = rows.map((tr) => {
+      const name = tr.querySelector('[data-pz="name"]');
+      const bytes = tr.querySelector('[data-pz="bytes"]');
+      const weight = tr.querySelector('[data-pz="weight"]');
+      const egress = tr.querySelector('[data-pz="egress"]');
+      return {
+        name: name ? name.value.trim() || '奖项' : '奖项',
+        bytes: bytes ? Math.round(Number(bytes.value || 0) * 1073741824) : 0,
+        egress_bytes: egress ? Math.round(Number(egress.value || 0) * 1073741824) : 0,
+        weight: weight ? Math.max(1, Number(weight.value || 1)) : 1,
+        enabled: true, sort: 0,
+      };
+    });
+    try {
+      await api('/api/admin/lottery-prizes', { method: 'PUT', body: { prizes: next } });
+      toast('奖项已保存', 'success');
+      renderAdminDaily();
+    } catch (e) { toast(e.message, 'error'); }
+    return;
+  }
+  const verifyEmail = e.target.closest('[data-act="verify-email"]');
+  if (verifyEmail) {
+    e.preventDefault();
+    openVerifyEmailModal();
     return;
   }
   const pwShow = e.target.closest('[data-act="password-show"]');
@@ -2360,11 +2456,26 @@ document.addEventListener('click', async (e) => {
   }
   const refundApprove = e.target.closest('[data-refund-approve]');
   if (refundApprove) {
-    const ok = await confirmAction('同意退款', '金额将进入用户余额，确定吗？');
+    const r = (state.adminRefunds || []).find((x) => String(x.id) === String(refundApprove.dataset.refundApprove));
+    const who = r ? `${r.username || ''} 的订单 ${r.order_no}，退款 ¥${r.amount}` : '该订单';
+    const how = r && r.refund_method === 'qr' ? '，请线下转账到用户收款码'
+      : r && r.refund_method === 'original' ? '，将原路退回（微信/支付宝商户后台退款）'
+      : '，将进入其余额';
+    const ok = await confirmAction('同意退款', `${who}${how}，确定吗？`);
     if (!ok) return;
     try { await api(`/api/admin/refunds/${refundApprove.dataset.refundApprove}/approve`, { method: 'POST', body: {} });
       toast('已退款到余额', 'success'); renderAdminRefunds(); }
     catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const refundQr = e.target.closest('[data-refund-qr]');
+  if (refundQr) {
+    e.preventDefault();
+    openModal({
+      title: '用户收款码', wide: false,
+      body: `<div style="display:flex;justify-content:center;padding:8px"><img src="${refundQr.getAttribute('src')}" style="max-width:100%;max-height:70vh;border-radius:12px;background:#fff;padding:8px" alt="收款码"></div>`,
+      foot: `<button class="btn btn-ghost" data-modal-close>关闭</button>`,
+    });
     return;
   }
   const refundReject = e.target.closest('[data-refund-reject]');
@@ -2378,7 +2489,9 @@ document.addEventListener('click', async (e) => {
   }
   const topupPaid = e.target.closest('[data-topup-paid]');
   if (topupPaid) {
-    const ok = await confirmAction('确认充值到账', '金额将加入用户余额。');
+    const o = (state.adminTopups || []).find((x) => x.order_no === topupPaid.dataset.topupPaid);
+    const who = o ? `${o.username || ''} 充值 ¥${((o.amount_cents || 0) / 100).toFixed(2)}` : '该笔充值';
+    const ok = await confirmAction('确认充值到账', `${who}，确认到账并加入其余额？`);
     if (!ok) return;
     try { await api(`/api/admin/topups/${topupPaid.dataset.topupPaid}/paid`, { method: 'POST', body: {} });
       toast('已到账', 'success'); renderAdminRefunds(); }
@@ -2454,6 +2567,15 @@ document.addEventListener('click', async (e) => {
     if (!ok) return;
     try { await api(`/api/admin/announcements/${annDel.dataset.annDel}`, { method: 'DELETE' }); toast('已删除', 'success'); renderAdminAnnouncements(); }
     catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const userMessage = e.target.closest('[data-user-message]');
+  if (userMessage) {
+    try {
+      const users = await api('/api/admin/users');
+      const u = users.find((x) => String(x.id) === String(userMessage.dataset.userMessage));
+      if (u) openSendMessageModal(u);
+    } catch (err) { toast(err.message, 'error'); }
     return;
   }
   const userBalance = e.target.closest('[data-user-balance]');
@@ -2590,7 +2712,7 @@ function usageBar(label, hint, used, quota, remaining, percent, extra) {
   const cls = unlimited ? '' : (pct > 90 ? 'danger' : pct > 70 ? 'warn' : '');
   const head = unlimited ? '不限' : `${fmtBytes(used)} / ${fmtBytes(quota)}`;
   const foot = unlimited
-    ? '管理员未限制'
+    ? '未限制'
     : `剩余 ${fmtBytes(remaining)} · 已用 ${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%${extra ? ` · ${extra}` : ''}`;
   return `<div class="usage-row">
     <div class="usage-row-head">
@@ -2608,9 +2730,14 @@ function usageBars(u) {
     u.plan_quota_bytes ? `套餐 ${fmtBytes(u.plan_quota_bytes)}` : '',
   ].filter(Boolean).join(' + ');
   const extra = src ? `含 ${src}` : '';
-  return usageBar('转存流量', '网盘 → NAS', u.used_bytes, u.quota_bytes, u.remaining_bytes, u.percent, extra)
-    + usageBar('下载流量', 'NAS → 你的设备', u.egress_used_bytes || 0, u.egress_quota_bytes,
-               u.egress_remaining_bytes, u.egress_percent, '');
+  const esrc = [
+    u.egress_plan_quota_bytes ? `套餐 ${fmtBytes(u.egress_plan_quota_bytes)}` : '',
+    u.egress_voucher_bytes ? `券 ${fmtBytes(u.egress_voucher_bytes)}` : '',
+  ].filter(Boolean).join(' + ');
+  const eextra = esrc ? `含 ${esrc}` : '';
+  return usageBar('转存流量', '网盘 → 服务器', u.used_bytes, u.quota_bytes, u.remaining_bytes, u.percent, extra)
+    + usageBar('下载流量', '服务器 → 你的设备', u.egress_used_bytes || 0, u.egress_quota_bytes,
+               u.egress_remaining_bytes, u.egress_percent, eextra);
 }
 
 function planBanner(plan, usage) {
@@ -2628,10 +2755,24 @@ function planBanner(plan, usage) {
       </div>
       <div class="row" style="gap:8px">
         <span class="badge badge-accent">${icon('wallet')}${remain}</span>
-        ${state.me && state.me.plans_enabled ? `<a class="btn btn-sm" href="#/plans">套餐详情 ${icon('chevronRight')}</a>` : ''}
+        ${state.me && state.me.plans_enabled ? `<a class="btn btn-sm" href="#/orders">${icon('list')}我的订单 / 退款</a>` : ''}
       </div>
     </div>
   </div>`;
+}
+
+function groupPlansByCategory(plans) {
+  const groups = [];
+  const index = new Map();
+  for (const p of plans) {
+    const cat = (p.category || '').trim();
+    if (!index.has(cat)) {
+      index.set(cat, { category: cat, plans: [] });
+      groups.push(index.get(cat));
+    }
+    index.get(cat).plans.push(p);
+  }
+  return groups;
 }
 
 function planSpecs(p) {
@@ -2699,19 +2840,21 @@ async function renderPlans() {
         </div>
       </div>
     </div>
-    ${plan.plan_id ? planBanner(plan, d.usage) : `<div class="notice info rise">${icon('info')}<div>你当前没有套餐，使用的是管理员设置的默认限额。购买套餐可提升配额与速度。</div></div>`}
-    <div class="plan-grid mt16">
-      ${plans0.map((p) => `<div class="card plan-card ${p.badge ? 'featured' : ''}">
-        ${p.badge ? `<span class="plan-badge">${esc(p.badge)}</span>` : ''}
-        <div class="plan-title">${esc(p.name)}</div>
-        ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
-        <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
-        ${planSpecsHtml(p)}
-        ${(p.features || []).length ? `<ul class="plan-features">${planFeatureList(p).map((f) => `<li>${icon('check')}<span>${esc(f)}</span></li>`).join('')}</ul>` : ''}
-        <div class="plan-note">额度叠加在原有限额之上，不会覆盖</div>
-        <button class="btn btn-primary" data-buy-plan="${p.id}">${icon('wallet')}立即购买</button>
+    ${plan.plan_id ? planBanner(plan, d.usage) : `<div class="notice info rise">${icon('info')}<div>你当前没有套餐，使用默认限额。购买套餐可提升配额与速度。</div></div>`}
+    ${groupPlansByCategory(plans0).map((g) => `
+      <div class="section-head mt16" style="margin-top:22px"><div class="section-title">${icon('tag')}${g.category ? esc(g.category) : '全部套餐'}</div><span class="tiny muted">${g.plans.length} 个</span></div>
+      <div class="plan-grid">
+        ${g.plans.map((p) => `<div class="card plan-card ${p.badge ? 'featured' : ''}">
+          ${p.badge ? `<span class="plan-badge">${esc(p.badge)}</span>` : ''}
+          <div class="plan-title">${esc(p.name)}</div>
+          ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
+          <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
+          ${planSpecsHtml(p)}
+          ${(p.features || []).length ? `<ul class="plan-features">${planFeatureList(p).map((f) => `<li>${icon('check')}<span>${esc(f)}</span></li>`).join('')}</ul>` : ''}
+          <div class="plan-note">额度叠加在原有限额之上，不会覆盖</div>
+          <button class="btn btn-primary" data-buy-plan="${p.id}">${icon('wallet')}立即购买</button>
+        </div>`).join('')}
       </div>`).join('') || `<div class="card card-pad">${emptyState('wallet', '暂无在售套餐', '请联系管理员。')}</div>`}
-    </div>
     ${d.orders && d.orders.length ? `<div class="section-head mt28"><div class="section-title">${icon('list')}我的订单</div></div>
       <div class="card card-pad">${d.orders.map((o) => `<div class="order-row">
         <div><b>${esc(o.plan_name)}</b><div class="tiny muted">${esc(o.order_no)} · ${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</div></div>
@@ -2840,35 +2983,42 @@ async function renderAdminPlans() {
   $('#view').innerHTML = `
     ${adminHead('PLANS', '套餐管理', '套餐决定用户购买后获得的配额、速度、并发与可用网盘；关闭「套餐」总开关后用户看不到套餐页。',
       `<button class="btn btn-primary" data-act="plan-add">${icon('plus')}新建套餐</button>`)}
-    ${settings.plans_enabled ? '' : `<div class="notice" style="border-color:rgba(251,191,36,.3);color:var(--amber)">${icon('alert')}<div>套餐功能当前已关闭，用户看不到套餐页。请在「设置 → 套餐与支付」中开启。</div></div>`}
-    <div class="grid g3 mt16">
-      ${list.map((p) => `<div class="card plan-card ${p.enabled ? '' : 'disabled'}">
-        <div class="row-between"><div class="row" style="gap:7px;align-items:center;min-width:0">
-          <div class="plan-title">${esc(p.name)}</div>
-          ${p.badge ? `<span class="plan-badge-inline">${esc(p.badge)}</span>` : ''}
-        </div>
-          <label class="switch" style="flex:none;margin-left:8px"><input type="checkbox" data-plan-toggle="${p.id}" ${p.enabled ? 'checked' : ''}></label></div>
-        ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
-        <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
-        ${planSpecsHtml(p, true)}
-        <div class="row" style="gap:8px">
-          <button class="btn btn-sm" data-plan-edit="${p.id}">${icon('edit')}编辑</button>
-          <button class="btn btn-sm btn-danger" data-plan-delete="${p.id}" style="margin-left:auto">${icon('trash')}</button>
-        </div>
-      </div>`).join('') || `<div class="card card-pad">${emptyState('wallet', '还没有套餐', '新建一个套餐后，用户就能在套餐页购买。')}</div>`}
-    </div>`;
+    ${settings.plans_enabled ? '' : `<div class="notice" style="border-color:rgba(251,191,36,.3);color:var(--amber)">${icon('alert')}<div>套餐功能当前已关闭，用户看不到套餐页。请在「支付设置」页开启「套餐功能总开关」。</div></div>`}
+    ${groupPlansByCategory(list).map((g) => `
+      <div class="section-head mt16" style="margin-top:22px"><div class="section-title">${icon('tag')}${g.category ? esc(g.category) : '未分类'}</div><span class="tiny muted">${g.plans.length} 个</span></div>
+      <div class="grid g3">
+        ${g.plans.map((p) => `<div class="card plan-card ${p.enabled ? '' : 'disabled'}">
+          <div class="row-between"><div class="row" style="gap:7px;align-items:center;min-width:0">
+            <div class="plan-title">${esc(p.name)}</div>
+            ${p.badge ? `<span class="plan-badge-inline">${esc(p.badge)}</span>` : ''}
+          </div>
+            <label class="switch" style="flex:none;margin-left:8px"><input type="checkbox" data-plan-toggle="${p.id}" ${p.enabled ? 'checked' : ''}></label></div>
+          ${p.subtitle ? `<div class="tiny muted">${esc(p.subtitle)}</div>` : ''}
+          <div class="plan-price">¥${esc(p.price)}<small> / ${p.duration_days ? p.duration_days + ' 天' : '长期'}</small></div>
+          ${planSpecsHtml(p, true)}
+          <div class="row" style="gap:8px">
+            <button class="btn btn-sm" data-plan-edit="${p.id}">${icon('edit')}编辑</button>
+            <button class="btn btn-sm btn-danger" data-plan-delete="${p.id}" style="margin-left:auto">${icon('trash')}</button>
+          </div>
+        </div>`).join('')}
+      </div>`).join('') || `<div class="card card-pad">${emptyState('wallet', '还没有套餐', '新建一个套餐后，用户就能在套餐页购买。')}</div>`}`;
   state.adminPlans = list;
 }
 
 function openPlanEditor(plan) {
   const p = plan || { name: '', subtitle: '', price: '0.00', duration_days: 30, quota_bytes: 0,
     speed_kbps: 0, max_tasks: 0, retention_days: 7, allowed_providers: [], features: [],
-    badge: '', enabled: true, sort: 0 };
+    badge: '', category: '', enabled: true, sort: 0 };
+  const categories = Array.from(new Set(((state.adminPlans || []).map((x) => x.category || '').filter(Boolean))));
   const provs = ['quark', 'baidu', 'pan123', 'baidu_fnos', 'webdav'];
   const selected = new Set(p.allowed_providers || []);
   const body = `<div class="stack" style="gap:14px">
     <div class="field-row"><div class="field"><label>名称</label><input class="input" id="p-name" value="${esc(p.name)}" placeholder="例如 月度会员"></div>
       <div class="field"><label>角标（可选）</label><input class="input" id="p-badge" value="${esc(p.badge)}" placeholder="推荐"></div></div>
+    <div class="field"><label>分类（可自定义）</label>
+      <input class="input" id="p-category" list="plan-category-list" value="${esc(p.category)}" placeholder="例如 百度网盘 / 夸克网盘 / 特惠">
+      <datalist id="plan-category-list">${categories.map((c) => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+      <div class="hint">套餐会按分类分组展示；留空则为「未分类」。</div></div>
     <div class="field"><label>副标题</label><input class="input" id="p-subtitle" value="${esc(p.subtitle)}" placeholder="适合日常下载"></div>
     <div class="field-row">
       <div class="field"><label>价格（元）</label><input class="input" id="p-price" type="number" min="0" step="0.01" value="${esc(p.price)}"></div>
@@ -2931,6 +3081,7 @@ function openPlanEditor(plan) {
           name: root.querySelector('#p-name').value.trim(),
           subtitle: root.querySelector('#p-subtitle').value.trim(),
           badge: root.querySelector('#p-badge').value.trim(),
+          category: root.querySelector('#p-category').value.trim(),
           price: Number(root.querySelector('#p-price').value || 0),
           duration_days: Number(root.querySelector('#p-days').value || 0),
           quota_bytes: Math.round(Number(root.querySelector('#p-quota').value || 0) * 1073741824),
@@ -3018,22 +3169,35 @@ async function renderMyGrants() {
     $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
   }
   if (seq !== state.renderSeq) return;
-  const pending = d.grants.filter((g) => g.status === 'pending' && !g.expired);
-  const active = d.grants.filter((g) => g.status === 'active');
+  const all = d.grants || [];
+  const unclaimed = all.filter((g) => g.status === 'pending' && !g.claimed && !g.claim_expired);
+  const claimable = all.filter((g) => g.status === 'pending' && g.claimed && !g.expired);
+  const active = all.filter((g) => g.status === 'active' && !g.expired);
+  const dead = all.filter((g) => g.expired || g.claim_expired);
+  const valText = (g) => (g.kind === 'cash' ? g.value_text
+    : g.kind === 'speed' ? `${Math.round((g.speed_kbps || 0) / 1024 * 10) / 10} MB/s`
+    : fmtBytes(g.bytes_total));
+  const card = (g, action) => `<div class="card plan-card">
+      ${g.kind === 'speed' ? '<span class="plan-badge">高速</span>' : ''}
+      ${g.kind === 'cash' ? '<span class="plan-badge">余额</span>' : ''}
+      <div class="plan-title">${esc(g.title)}</div>
+      ${g.note ? `<div class="tiny muted">${esc(g.note)}</div>` : ''}
+      <div class="plan-price" style="font-size:20px">${esc(valText(g))}</div>
+      <div class="tiny muted">${g.claim_until ? `领取期限 ${new Date(g.claim_until * 1000).toLocaleDateString('zh-CN')}` : '领取不限时'}${g.active_days ? ` · 启用后 ${g.active_days} 天有效` : ''}</div>
+      ${action}
+    </div>`;
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">VOUCHERS</div><h1 class="page-title">我的券</h1>
-      <div class="page-desc">券需要手动点击「使用」才会生效；生效后优先消耗券的容量，再消耗套餐，最后消耗个人基础配额。</div></div></div>
-    ${pending.length ? `<div class="section-head"><div class="section-title">${icon('ticket')}待使用（${pending.length}）</div></div>
-      <div class="grid g3">${pending.map((g) => `<div class="card plan-card">
-        ${g.kind === 'speed' ? `<span class="plan-badge">高速</span>` : ''}
-        <div class="plan-title">${esc(g.title)}</div>
-        ${g.note ? `<div class="tiny muted">${esc(g.note)}</div>` : ''}
-        <div class="plan-price" style="font-size:20px">${fmtBytes(g.bytes_total)}<small>${g.kind === 'speed' ? ` · ${g.speed_kbps} KB/s` : ''}</small></div>
-        <div class="tiny muted">${g.expires_at ? `有效期至 ${new Date(g.expires_at * 1000).toLocaleDateString('zh-CN')}` : '长期有效'}</div>
-        <button class="btn btn-primary" data-grant-activate="${g.id}">${icon('check')}使用</button>
-      </div>`).join('')}</div>` : `<div class="card">${emptyState('ticket', '没有待使用的券', '管理员赠送后会出现在这里。')}</div>`}
+      <div class="page-desc">券要先「领取」再「使用」才生效；生效后优先消耗券的容量，再消耗套餐，最后消耗个人基础配额。</div></div></div>
+    ${unclaimed.length ? `<div class="section-head"><div class="section-title">${icon('gift')}待领取（${unclaimed.length}）</div></div>
+      <div class="grid g3">${unclaimed.map((g) => card(g, `<button class="btn btn-primary" data-gift-claim="${g.id}">${icon('download')}领取</button>`)).join('')}</div>` : ''}
+    ${claimable.length ? `<div class="section-head mt28"><div class="section-title">${icon('ticket')}待使用（${claimable.length}）</div></div>
+      <div class="grid g3">${claimable.map((g) => card(g, `<button class="btn btn-primary" data-grant-activate="${g.id}">${icon('check')}使用</button>`)).join('')}</div>` : ''}
     ${active.length ? `<div class="section-head mt28"><div class="section-title">${icon('wallet')}使用中（${active.length}）</div></div>
-      <div class="card card-pad">${voucherRows(d.vouchers)}</div>` : ''}`;
+      <div class="card card-pad">${voucherRows(d.vouchers)}</div>` : ''}
+    ${dead.length ? `<div class="section-head mt28"><div class="section-title">${icon('log')}已失效（${dead.length}）</div></div>
+      <div class="card card-pad tiny muted">${dead.map((g) => `${esc(g.title)}（${esc(valText(g))}）`).join(' · ')}</div>` : ''}
+    ${!all.length ? `<div class="card">${emptyState('ticket', '还没有券', '管理员赠送或签到/抽奖获得后会出现在这里。')}</div>` : ''}`;
 }
 
 /* ---------------- announcements popups ---------------- */
@@ -3092,6 +3256,88 @@ async function showAnnouncements(force) {
 
 /* ---------------- admin: grant modal ---------------- */
 /* ---------------- 赠送余额 ---------------- */
+/* ---------------- 发私信 ---------------- */
+function openSendMessageModal(user) {
+  openModal({
+    title: '发送私信', sub: user.username, wide: true,
+    body: `<div class="stack" style="gap:14px">
+      <div class="field"><label>标题</label><input class="input" id="msg-title" placeholder="例如 退款处理通知"></div>
+      <div class="field"><label>内容</label><textarea class="textarea" id="msg-body" style="min-height:100px" placeholder="发送给用户的内容"></textarea></div>
+      <div class="card" style="background:var(--panel-2)"><div class="card-body stack" style="gap:12px">
+        <div class="section-title">${icon('gift')}附加赠送（可选）</div>
+        <div class="field-row">
+          <div class="field"><label>赠送余额（元）</label><input class="input" id="gift-balance" type="number" min="0" step="0.01" value="0"><div class="hint">实时到账</div></div>
+          <div class="field"><label>赠送转存容量（GB）</label><input class="input" id="gift-quota" type="number" min="0" step="0.1" value="0"><div class="hint">实时到账</div></div>
+        </div>
+        <div class="field"><label>赠送下载流量（GB）</label><input class="input" id="gift-egress" type="number" min="0" step="0.1" value="0"><div class="hint">实时到账（服务器 → 用户设备）</div></div>
+        <div class="field-row">
+          <div class="field"><label>赠送券类型</label>
+            <select class="select" id="gift-voucher-kind">
+              <option value="">不赠送券</option>
+              <option value="quota">转存容量券</option>
+              <option value="egress">下载流量券</option>
+              <option value="cash">余额券</option>
+              <option value="speed">高速券</option>
+            </select></div>
+          <div class="field"><label>券面额</label>
+            <div class="row" style="gap:6px">
+              <input class="input" id="gift-voucher-value" type="number" min="0" step="0.1" value="0" style="flex:1">
+              <span class="tiny muted" id="gift-voucher-unit" style="align-self:center">GB</span>
+            </div></div>
+        </div>
+        <div class="field-row" id="gift-voucher-extra" style="display:none">
+          <div class="field"><label>领取期限（天，0 = 不限）</label><input class="input" id="gift-voucher-claim" type="number" min="0" value="0">
+            <div class="hint">超过期限未领取则作废</div></div>
+          <div class="field"><label>启用后有效期（天，0 = 长期）</label><input class="input" id="gift-voucher-active" type="number" min="0" value="0">
+            <div class="hint">从用户点「使用」起算</div></div>
+        </div>
+        <div class="hint">用户需在私信里点「领取」再点「使用」才生效；余额和容量为实时到账。</div>
+      </div></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="msg-send">${icon('mail')}发送</button>`,
+    onMount(root) {
+      const kindSel = root.querySelector('#gift-voucher-kind');
+      const unit = root.querySelector('#gift-voucher-unit');
+      const extra = root.querySelector('#gift-voucher-extra');
+      const syncKind = () => {
+        const k = kindSel.value;
+        extra.style.display = k ? 'flex' : 'none';
+        unit.textContent = k === 'cash' ? '元' : k === 'speed' ? 'MB/s' : 'GB';
+        if (k === 'speed') { root.querySelector('#gift-voucher-value').value = 5; }
+      };
+      kindSel.addEventListener('change', syncKind);
+      syncKind();
+      root.querySelector('#msg-send').addEventListener('click', async () => {
+        const title = root.querySelector('#msg-title').value.trim();
+        const body = root.querySelector('#msg-body').value.trim();
+        if (!body) { toast('请填写内容', 'error'); return; }
+        const balance = Number(root.querySelector('#gift-balance').value || 0);
+        const quota = Number(root.querySelector('#gift-quota').value || 0);
+        const egress = Number(root.querySelector('#gift-egress').value || 0);
+        const vKind = kindSel.value;
+        const vVal = Number(root.querySelector('#gift-voucher-value').value || 0);
+        const payload = { title, body, gift_balance: balance, gift_quota: quota, gift_egress: egress };
+        if (vKind && vVal > 0) {
+          payload.gift_voucher = {
+            kind: vKind,
+            bytes: (vKind === 'quota' || vKind === 'egress') ? Math.round(vVal * 1073741824) : 0,
+            amount_cents: vKind === 'cash' ? Math.round(vVal * 100) : 0,
+            speed_kbps: vKind === 'speed' ? Math.round(vVal * 1024) : 0,
+            claim_days: Number(root.querySelector('#gift-voucher-claim').value || 0),
+            active_days: Number(root.querySelector('#gift-voucher-active').value || 0),
+          };
+        }
+        const btn = root.querySelector('#msg-send'); btn.dataset.loading = 'true';
+        try {
+          await api(`/api/admin/users/${user.id}/message`, { method: 'POST', body: payload });
+          toast('私信已发送', 'success'); closeModal();
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
 function openGrantBalanceModal(user) {
   openModal({
     title: '赠送余额', sub: user.username,
@@ -3130,34 +3376,45 @@ function openGrantModal(user) {
     <div class="card card-pad" style="background:var(--panel-2)"><b>${esc(user.username)}</b>
       <div class="tiny muted" style="margin-top:4px">基础配额 ${user.quota_bytes ? fmtBytes(user.quota_bytes) : '不限'} · 限速 ${user.speed_kbps ? user.speed_kbps + ' KB/s' : '不限'}</div></div>
     <div class="field"><label>券类型</label>
-      <div class="row" style="gap:8px">
-        <label class="pay-channel"><input type="radio" name="gkind" value="quota" checked><span>容量券</span></label>
+      <div class="row wrap" style="gap:8px">
+        <label class="pay-channel"><input type="radio" name="gkind" value="quota" checked><span>转存容量券</span></label>
+        <label class="pay-channel"><input type="radio" name="gkind" value="egress"><span>下载流量券</span></label>
+        <label class="pay-channel"><input type="radio" name="gkind" value="cash"><span>余额券</span></label>
         <label class="pay-channel"><input type="radio" name="gkind" value="speed"><span>高速券</span></label>
       </div></div>
     <div class="field-row">
-      <div class="field"><label>容量（GB）</label><input class="input" type="number" min="0" step="0.1" id="g-bytes" value="10"></div>
-      <div class="field"><label>有效期（天，0 长期）</label><input class="input" type="number" min="0" id="g-days" value="0"></div>
+      <div class="field"><label id="g-value-label">容量（GB）</label><input class="input" type="number" min="0" step="0.1" id="g-bytes" value="10"></div>
+      <div class="field"><label>高速速度（KB/s，高速券必填）</label><input class="input" type="number" min="0" id="g-speed" value="5120"><div class="hint">5 MB/s = 5120 KB/s</div></div>
     </div>
-    <div class="field" id="g-speed-field"><label>高速速度（KB/s，高速券必填）</label><input class="input" type="number" min="0" id="g-speed" value="5120"><div class="hint">5 MB/s = 5120 KB/s。</div></div>
+    <div class="field-row">
+      <div class="field"><label>领取期限（天，0 = 不限）</label><input class="input" type="number" min="0" id="g-claim" value="0"><div class="hint">超过期限未领取则作废</div></div>
+      <div class="field"><label>启用后有效期（天，0 = 长期）</label><input class="input" type="number" min="0" id="g-active" value="0"><div class="hint">从用户点「使用」起算</div></div>
+    </div>
     <div class="field"><label>标题（可选）</label><input class="input" id="g-title" placeholder="例如 新人 20GB 券"></div>
     <div class="field"><label>备注（可选）</label><input class="input" id="g-note" placeholder="给用户看的说明"></div>
-    <div class="notice info">${icon('info')}<div>券发放后是「待使用」状态，用户必须在「我的券」里主动点击使用才会生效。</div></div>
+    <div class="notice info">${icon('info')}<div>券发放后是「待领取」状态：用户要在「我的券」里先点领取，再点使用才生效。</div></div>
   </div>`;
   openModal({
     title: '赠送券', sub: user.username, body,
     foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="g-save">${icon('check')}赠送</button>`,
     onMount(root) {
-      root.querySelectorAll('input[name=gkind]').forEach((r) => r.addEventListener('change', () => {
+      const sync = () => {
         const kind = root.querySelector('input[name=gkind]:checked').value;
-        root.querySelector('#g-speed-field').style.display = kind === 'speed' ? '' : 'none';
-      }));
-      root.querySelector('#g-speed-field').style.display = 'none';
+        const label = root.querySelector('#g-value-label');
+        label.textContent = kind === 'cash' ? '金额（元）' : kind === 'speed' ? '容量（GB）' : '容量（GB）';
+        root.querySelector('#g-speed').closest('.field').style.display = kind === 'speed' ? '' : 'none';
+      };
+      root.querySelectorAll('input[name=gkind]').forEach((r) => r.addEventListener('change', sync));
+      sync();
       root.querySelector('#g-save').addEventListener('click', async () => {
         const kind = root.querySelector('input[name=gkind]:checked').value;
+        const value = Number(root.querySelector('#g-bytes').value || 0);
         const payload = {
           kind,
-          bytes: Math.round(Number(root.querySelector('#g-bytes').value || 0) * 1073741824),
-          valid_days: Number(root.querySelector('#g-days').value || 0),
+          bytes: kind === 'cash' ? 0 : Math.round(value * 1073741824),
+          amount: kind === 'cash' ? value : 0,
+          claim_days: Number(root.querySelector('#g-claim').value || 0),
+          active_days: Number(root.querySelector('#g-active').value || 0),
           speed_kbps: Number(root.querySelector('#g-speed').value || 0),
           title: root.querySelector('#g-title').value.trim(),
           note: root.querySelector('#g-note').value.trim(),
@@ -3165,7 +3422,7 @@ function openGrantModal(user) {
         const btn = root.querySelector('#g-save'); btn.dataset.loading = 'true';
         try {
           await api(`/api/admin/users/${user.id}/grants`, { method: 'POST', body: payload });
-          toast('券已发放，等待用户使用', 'success'); closeModal();
+          toast('券已发放，等待用户领取并使用', 'success'); closeModal();
         } catch (e) { toast(e.message, 'error'); }
         finally { btn.dataset.loading = 'false'; }
       });
@@ -3247,23 +3504,24 @@ async function renderAdminGrants() {
     $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
   }
   if (seq !== state.renderSeq) return;
-  const label = { pending: '待使用', active: '使用中', expired: '已过期' };
+  const label = { pending: '待领取/待使用', active: '使用中', expired: '已过期' };
   const cls = { pending: 'badge-amber', active: 'badge-green', expired: 'badge-rose' };
   $('#view').innerHTML = `
-    ${adminHead('GRANTS', '赠送券', '给用户赠送容量或高速额度；用户需在「我的券」里主动使用才生效。',
+    ${adminHead('GRANTS', '赠送券', '给用户赠送容量/余额/券；券需要用户在「我的券」里先领取再使用才生效。',
       `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
     <div class="card"><div class="table-wrap"><table class="table">
-      <thead><tr><th>用户</th><th>类型</th><th>容量</th><th>速度</th><th>状态</th><th>有效期</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+      <thead><tr><th>用户</th><th>类型</th><th>容量</th><th>速度</th><th>状态</th><th>领取/时限</th><th>有效期</th><th>时间</th><th class="th-right">操作</th></tr></thead>
       <tbody>${list.map((g) => `<tr>
         <td>${esc(g.username || '-')}</td>
         <td>${esc(g.kind_label)}</td>
         <td class="nowrap">${esc(g.size_text)}</td>
         <td class="nowrap">${g.kind === 'speed' ? g.speed_kbps + ' KB/s' : '-'}</td>
+        <td class="tiny muted">${g.claimed ? '已领取' : '未领取'}${g.active_days ? ` · ${g.active_days}天有效` : ''}</td>
         <td><span class="badge ${cls[g.status] || 'badge'}">${label[g.status] || g.status}</span></td>
         <td class="tiny muted">${g.expires_at ? new Date(g.expires_at * 1000).toLocaleDateString('zh-CN') : '长期'}</td>
         <td class="tiny muted">${new Date(g.created_at * 1000).toLocaleDateString('zh-CN')}</td>
         <td class="th-right"><button class="btn btn-ghost btn-sm" data-grant-del="${g.id}" title="删除">${icon('trash')}</button></td>
-      </tr>`).join('') || `<tr><td colspan="8">${emptyState('ticket', '还没有发放过券')}</td></tr>`}</tbody>
+      </tr>`).join('') || `<tr><td colspan="9">${emptyState('ticket', '还没有发放过券')}</td></tr>`}</tbody>
     </table></div></div>`;
 }
 
@@ -3485,21 +3743,65 @@ function openTopupModal() {
 }
 
 async function openRefundModal(order) {
+  const isManual = order.channel === 'manual';
+  const methods = isManual
+    ? [
+        { v: 'balance', label: '退至余额', desc: '退回钱包余额，可直接购买其它套餐' },
+        { v: 'qr', label: '提交收款码', desc: '上传收款码，管理员转账给你' },
+      ]
+    : [
+        { v: 'balance', label: '退至余额', desc: '退回钱包余额，可直接购买其它套餐' },
+        { v: 'original', label: '原路退回', desc: '退回原支付渠道（微信 / 支付宝）' },
+      ];
   openModal({
     title: '申请退款', sub: `订单 ${order.order_no}`,
     body: `<div class="stack" style="gap:14px">
-      <div class="row-between"><span>套餐</span><b>${esc(order.plan_name)}</b></div>
-      <div class="row-between"><span>金额</span><b class="mono">¥${esc(order.amount)}</b></div>
-      <div class="field"><label>退款理由</label><textarea class="textarea" id="refund-reason" style="min-height:90px" placeholder="例如：买错了套餐 / 重复购买"></textarea></div>
-      <div class="notice info">${icon('info')}<div>管理员同意后金额会退到你的钱包余额，可直接用于购买其它套餐。</div></div>
+      <div class="card card-pad" style="background:var(--panel-2)">
+        <div class="row-between"><span>套餐</span><b>${esc(order.plan_name)}</b></div>
+        <div class="row-between"><span>金额</span><b class="mono">¥${esc(order.amount)}</b></div>
+        <div class="row-between"><span>支付方式</span><span class="tiny">${order.channel === 'manual' ? '扫码转账' : order.channel === 'alipay' ? '支付宝' : '微信'}</span></div>
+      </div>
+      <div class="field"><label>退款方式</label>
+        <div class="stack" style="gap:8px">
+          ${methods.map((m, i) => `<label class="pay-channel"><input type="radio" name="refund-method" value="${m.v}" ${i === 0 ? 'checked' : ''}><span>${m.label}<em>${m.desc}</em></span></label>`).join('')}
+        </div></div>
+      <div class="field" id="refund-qr-wrap" style="display:none">
+        <label>收款码</label>
+        <div class="row" style="gap:8px;align-items:center">
+          <img id="refund-qr-preview" class="qr-thumb" style="display:none" alt="收款码预览">
+          <div class="stack" style="gap:6px;flex:1">
+            <input type="file" accept="image/png,image/jpeg,image/webp" id="refund-qr-file" style="display:none">
+            <button class="btn btn-sm" type="button" data-act="refund-qr-pick">上传收款码</button>
+            <div class="hint">PNG/JPEG/WebP，≤ 3MB；管理员会按此码转账。</div>
+          </div>
+        </div>
+      </div>
+      <div class="field"><label>退款理由</label><textarea class="textarea" id="refund-reason" style="min-height:80px" placeholder="例如：买错了套餐 / 重复购买"></textarea></div>
     </div>`,
     foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="refund-go">提交申请</button>`,
     onMount(root) {
+      let qrData = '';
+      const syncMethod = () => {
+        const m = root.querySelector('input[name=refund-method]:checked').value;
+        root.querySelector('#refund-qr-wrap').style.display = m === 'qr' ? '' : 'none';
+      };
+      root.querySelectorAll('input[name=refund-method]').forEach((r) => r.addEventListener('change', syncMethod));
+      root.querySelector('[data-act="refund-qr-pick"]')?.addEventListener('click', () => root.querySelector('#refund-qr-file').click());
+      root.querySelector('#refund-qr-file')?.addEventListener('change', async (ev) => {
+        const f = ev.target.files && ev.target.files[0];
+        if (!f) return;
+        if (f.size > 3 * 1024 * 1024) { toast('图片不能超过 3 MB', 'error'); return; }
+        qrData = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+        const img = root.querySelector('#refund-qr-preview');
+        img.src = qrData; img.style.display = '';
+      });
       root.querySelector('#refund-go').addEventListener('click', async () => {
         const reason = root.querySelector('#refund-reason').value.trim();
+        const method = root.querySelector('input[name=refund-method]:checked').value;
         if (reason.length < 2) { toast('请填写退款理由', 'error'); return; }
+        if (method === 'qr' && !qrData) { toast('请上传收款码', 'error'); return; }
         try {
-          await api('/api/refunds', { method: 'POST', body: { order_no: order.order_no, reason } });
+          await api('/api/refunds', { method: 'POST', body: { order_no: order.order_no, reason, refund_method: method, qr_account: qrData } });
           toast('已提交，等待管理员审批', 'success'); closeModal(); renderMyOrders();
         } catch (e) { toast(e.message, 'error'); }
       });
@@ -3520,7 +3822,7 @@ async function renderAdminRefunds() {
   const st = { pending: '待审批', approved: '已退款', rejected: '已拒绝' };
   const cl = { pending: 'badge-amber', approved: 'badge-green', rejected: 'badge-rose' };
   $('#view').innerHTML = `
-    ${adminHead('REFUNDS', '退款与充值审核', '退款审批通过后金额进入用户余额；手动充值需要在这里确认到账。',
+    ${adminHead('REFUNDS', '退款与充值审核', '退款审批通过后按用户选择的方式处理（退至余额/原路退回）；注意：退款不会自动收回已开通的套餐额度，需要时请到「用户与限额」手动调整。',
       `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
     <div class="section-head"><div class="section-title">${icon('wallet')}待确认充值（${pendingTopups.length}）</div></div>
     <div class="card"><div class="table-wrap"><table class="table">
@@ -3537,10 +3839,13 @@ async function renderAdminRefunds() {
     </table></div></div>
     <div class="section-head mt28"><div class="section-title">${icon('list')}退款申请</div></div>
     <div class="card"><div class="table-wrap"><table class="table">
-      <thead><tr><th>订单号</th><th>用户</th><th>金额</th><th>理由</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
+      <thead><tr><th>订单号</th><th>用户</th><th>金额</th><th>方式</th><th>理由</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
       <tbody>${list.map((r) => `<tr>
         <td class="mono tiny">${esc(r.order_no)}</td><td>${esc(r.username || '-')}</td>
         <td class="mono">¥${esc(r.amount)}</td>
+        <td><div class="stack" style="gap:4px">${esc(r.refund_method_label || '退至余额')}
+          ${r.refund_method === 'qr' && r.qr_account ? `<img src="${r.qr_account}" class="qr-thumb" style="width:48px;height:48px;cursor:zoom-in" data-refund-qr="${r.id}" alt="收款码">` : ''}
+        </div></td>
         <td class="tiny" style="max-width:200px">${esc(r.reason)}</td>
         <td><span class="badge ${cl[r.status] || 'badge'}">${st[r.status] || r.status}</span>
           ${r.admin_note ? `<div class="tiny muted">${esc(r.admin_note)}</div>` : ''}</td>
@@ -3548,8 +3853,10 @@ async function renderAdminRefunds() {
         <td class="th-right"><div class="table-actions">
           ${r.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-refund-approve="${r.id}">同意退款</button>
             <button class="btn btn-sm btn-ghost" data-refund-reject="${r.id}">拒绝</button>` : ''}
-        </div></td></tr>`).join('') || `<tr><td colspan="7">${emptyState('inbox', '没有退款申请')}</td></tr>`}</tbody>
+        </div></td></tr>`).join('') || `<tr><td colspan="8">${emptyState('inbox', '没有退款申请')}</td></tr>`}</tbody>
     </table></div></div>`;
+  state.adminRefunds = list;
+  state.adminTopups = topups || [];
 }
 
 /* ---------------- 公告中心（右上角铃铛） ---------------- */
@@ -3572,12 +3879,331 @@ async function openAnnouncementCenter() {
           <span class="tiny muted nowrap">${fmt(a.created_at)}</span>
         </div>
         ${a.body ? `<div class="ann-item-body">${esc(a.body).replace(/\n/g, '<br>')}</div>` : ''}
-        <div class="ann-item-foot">
-          ${a.suppressed ? `<span class="badge badge-amber">${a.hide_days} 天内不再弹出</span>`
-            : `<span class="badge badge-green">${a.hide_days ? `登录时弹出 · 关闭后 ${a.hide_days} 天不显示` : '每次登录都弹出'}</span>`}
-          ${a.require_seconds ? `<span class="badge">须阅读 ${a.require_seconds}s</span>` : ''}
-        </div>
+
       </div>`).join('')}</div>`,
     foot: `<button class="btn btn-ghost" data-modal-close>关闭</button>`,
   });
+}
+
+/* ================================================================== */
+/* 站内私信                                                            */
+/* ================================================================== */
+function giftCard(gifts) {
+  if (!gifts || !gifts.length) return '';
+  return `<div class="gift-box" style="margin-top:8px">${gifts.map((g) => {
+    const active = g.status === 'active';
+    const claimed = g.claimed;
+    let action = '';
+    if (active) action = '<span class="badge badge-green">已生效</span>';
+    else if (g.claim_expired) action = '<span class="badge badge-rose">已超领取期限</span>';
+    else if (!claimed) action = `<button class="btn btn-sm btn-primary" data-gift-claim="${g.id}">${icon('download')}领取</button>`;
+    else action = `<button class="btn btn-sm btn-primary" data-gift-use="${g.id}">${icon('check')}使用</button>`;
+    const meta = [];
+    if (g.claim_until && !active) meta.push(`领取期限 ${new Date(g.claim_until * 1000).toLocaleDateString('zh-CN')}`);
+    if (g.active_days) meta.push(active ? `${g.active_days} 天后过期` : `启用后 ${g.active_days} 天有效`);
+    return `<div class="gift-item">
+      <div class="gift-icon">${icon('gift')}</div>
+      <div class="grow"><div class="gift-title">${esc(g.kind_label)} · ${esc(g.value_text)}</div>
+        <div class="tiny muted">${esc(g.title || '')}${meta.length ? ' · ' + meta.join(' · ') : ''}</div></div>
+      <div>${action}</div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+async function renderMessages() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('消息');
+  let d;
+  try { d = await api('/api/messages'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  const list = d.messages || [];
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">MESSAGES</div><h1 class="page-title">消息</h1>
+      <div class="page-desc">管理员发给你的站内消息（退款进度、通知等）。</div></div>
+      ${list.length ? `<button class="btn" data-act="messages-read-all">${icon('check')}全部已读</button>` : ''}</div>
+    ${list.length ? `<div class="card mt16"><div class="table-wrap"><table class="table">
+      <thead><tr><th>标题</th><th>内容</th><th>发送方</th><th>时间</th><th class="th-right">状态</th></tr></thead>
+      <tbody>${list.map((m) => `<tr class="${m.read ? '' : 'unread-row'}">
+        <td class="nowrap" style="font-weight:${m.read ? '500' : '700'}">${esc(m.title)}</td>
+        <td class="tiny" style="max-width:360px;white-space:pre-wrap">${esc(m.body)}${giftCard(m.gifts || [])}</td>
+        <td class="nowrap tiny">${esc(m.sender_name || '系统')}</td>
+        <td class="nowrap tiny muted">${new Date(m.created_at * 1000).toLocaleString('zh-CN')}</td>
+        <td class="th-right">${m.read ? '<span class="tiny muted">已读</span>' : `<button class="btn btn-sm" data-msg-read="${m.id}">${icon('check')}标记已读</button>`}</td>
+      </tr>`).join('')}</tbody></table></div></div>`
+      : `<div class="card card-pad">${emptyState('mail', '暂无消息', '管理员发来的消息会显示在这里。')}</div>`}`;
+}
+
+/* ---------------- 验证邮箱（账户页补验证） ---------------- */
+function openVerifyEmailModal() {
+  const email = state.me && state.me.email;
+  if (!email) { toast('请先在注册时填写邮箱', 'error'); return; }
+  openModal({
+    title: '验证邮箱', sub: email,
+    body: `<div class="stack" style="gap:14px">
+      <div class="notice info">${icon('info')}<div>验证码将发送到 <b>${esc(email)}</b>。</div></div>
+      <div class="field"><label>验证码</label>
+        <div class="row" style="gap:8px">
+          <input class="input" id="verify-code" inputmode="numeric" maxlength="6" placeholder="6 位验证码" style="flex:1">
+          <button class="btn" id="verify-send">发送验证码</button>
+        </div>
+        <div class="hint" id="verify-hint"></div></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="verify-go">验证</button>`,
+    onMount(root) {
+      root.querySelector('#verify-send').addEventListener('click', async () => {
+        const btn = root.querySelector('#verify-send');
+        btn.dataset.loading = 'true';
+        try {
+          const r = await api('/api/auth/email/verify-code', { method: 'POST', body: { email } });
+          let left = (r && r.interval) || 60;
+          btn.disabled = true; btn.textContent = `${left}s 后重发`;
+          const t = setInterval(() => {
+            left -= 1;
+            if (left <= 0) { clearInterval(t); btn.disabled = false; btn.textContent = '发送验证码'; }
+            else btn.textContent = `${left}s 后重发`;
+          }, 1000);
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+      root.querySelector('#verify-go').addEventListener('click', async () => {
+        const code = root.querySelector('#verify-code').value.trim();
+        if (!code) { toast('请输入验证码', 'error'); return; }
+        try {
+          await api('/api/auth/email/verify', { method: 'POST', body: { email, code } });
+          toast('邮箱已验证', 'success'); closeModal(); await refreshMe(); renderAccount();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    },
+  });
+}
+
+/* ================================================================== */
+/* 每日签到（日历）                                                    */
+/* ================================================================== */
+async function renderCheckin() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('签到');
+  let d;
+  try { d = await api('/api/checkin'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  const [y, m] = d.month.split('-').map(Number);
+  const firstDow = new Date(y, m - 1, 1).getDay(); // 0=周日
+  const cells = [];
+  for (let i = 0; i < firstDow; i++) cells.push('');
+  for (let day = 1; day <= d.days; day++) cells.push(day);
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">CHECK-IN</div><h1 class="page-title">每日签到</h1>
+      <div class="page-desc">每天签到一次，连续签到可得更多奖励。</div></div>
+      <button class="btn btn-primary" data-act="checkin-do" ${d.signed_today ? 'disabled' : ''}>${d.signed_today ? '今日已签到' : '立即签到'}</button></div>
+    <div class="grid g2 mt16">
+      <div class="card card-pad">
+        <div class="row-between"><div class="section-title">${icon('calendar')}${d.month} 签到日历</div>
+          <span class="badge badge-accent">已签到 ${d.count} 天</span></div>
+        <div class="cal-grid" style="margin-top:14px">
+          ${['日','一','二','三','四','五','六'].map((w) => `<div class="cal-head">${w}</div>`).join('')}
+          ${cells.map((day) => day === ''
+            ? `<div class="cal-cell"></div>`
+            : `<div class="cal-cell ${d.signed[d.month + '-' + String(day).padStart(2,'0')] ? 'signed' : ''} ${day === new Date().getDate() ? 'today' : ''}">${day}${d.signed[d.month + '-' + String(day).padStart(2,'0')] ? `${icon('check')}` : ''}</div>`).join('')}
+        </div>
+      </div>
+      <div class="card card-pad">
+        <div class="section-title">${icon('gift')}签到奖励</div>
+        <div class="kv" style="margin-top:10px"><span class="k">转存容量范围</span><span class="v">${esc(d.reward_text)}</span></div>
+        <div class="kv"><span class="k">下载流量范围</span><span class="v">${esc(d.egress_reward_text || '无')}</span></div>
+        <div class="kv"><span class="k">连续签到</span><span class="v">${d.streak || 0} 天</span></div>
+        <div class="kv"><span class="k">本月已签到</span><span class="v">${d.count} 天</span></div>
+        <div class="notice info" style="margin-top:12px">${icon('info')}<div>签到奖励分「转存容量」和「下载流量」两类，各自在范围内随机，连续签到越久越容易抽到接近上限；发放为券后到「我的券」点击使用才会生效。</div></div>
+      </div>
+    </div>
+    <div class="section-head mt28"><div class="section-title">${icon('list')}签到记录</div><span class="tiny muted">共 ${(d.history || []).length} 条</span></div>
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>日期</th><th>转存容量</th><th>下载流量</th><th class="th-right">状态</th></tr></thead>
+      <tbody>${(d.history || []).map((h) => `<tr>
+        <td class="nowrap">${esc(h.day)}</td>
+        <td class="mono">${h.reward_bytes ? esc(h.reward_text) : '—'}</td>
+        <td class="mono">${h.egress_bytes ? esc(h.egress_text) : '—'}</td>
+        <td class="th-right"><span class="badge badge-green">已签到</span></td>
+      </tr>`).join('') || `<tr><td colspan="4">${emptyState('calendar', '还没有签到记录', '点击上方「立即签到」开始。')}</td></tr>`}</tbody>
+    </table></div></div>`;
+}
+
+/* ================================================================== */
+/* 每日抽奖（大转盘）                                                  */
+/* ================================================================== */
+async function renderLottery() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('抽奖');
+  let d;
+  try { d = await api('/api/lottery'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  const prizes = d.prizes || [];
+  const seg = 360 / Math.max(1, prizes.length);
+  const fs = prizes.length <= 4 ? 14 : prizes.length <= 6 ? 12 : 10;
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">LOTTERY</div><h1 class="page-title">每日抽奖</h1>
+      <div class="page-desc">每天一次机会，点击转盘中央按钮开始抽奖。</div></div></div>
+    <div class="card card-pad" style="display:flex;flex-direction:column;align-items:center;gap:14px">
+      <div class="wheel-wrap">
+        <div class="wheel-pointer"></div>
+        <svg viewBox="0 0 300 300" class="wheel" id="wheel-svg">
+          <defs id="wheel-defs"></defs>
+          <g id="wheel-segs"></g>
+          <circle cx="150" cy="150" r="146" fill="none" stroke="var(--amber)" stroke-width="4"></circle>
+          <circle cx="150" cy="150" r="46" fill="url(#hub-grad)" stroke="#fff" stroke-width="3" style="filter:drop-shadow(0 2px 4px rgba(0,0,0,.3))"></circle>
+        </svg>
+        <button class="wheel-hub" id="spin-btn" data-act="lottery-do" ${d.drawn_today ? 'disabled' : ''}>${d.drawn_today ? '已抽' : '抽奖'}</button>
+      </div>
+      <div id="lottery-result"></div>
+      <div class="notice info" style="max-width:520px">${icon('info')}<div>抽中的容量会自动发放为「容量券」，到「我的券」点击使用后生效。每天仅可抽一次。</div></div>
+    </div>
+    <div class="section-head mt28"><div class="section-title">${icon('list')}抽奖记录</div><span class="tiny muted">共 ${(d.history || []).length} 条</span></div>
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>时间</th><th>中奖奖项</th><th>转存容量</th><th>下载流量</th></tr></thead>
+      <tbody>${(d.history || []).map((h) => `<tr>
+        <td class="nowrap tiny muted">${new Date(h.created_at * 1000).toLocaleString('zh-CN')}</td>
+        <td><b>${esc(h.prize_name)}</b></td>
+        <td class="mono">${h.bytes ? esc(h.text) : '—'}</td>
+        <td class="mono">${h.egress_bytes ? esc(h.egress_text) : '—'}</td>
+      </tr>`).join('') || `<tr><td colspan="4">${emptyState('gift', '还没有抽奖记录', '点击转盘中央按钮开始抽奖。')}</td></tr>`}</tbody>
+    </table></div></div>`;
+  // 画转盘
+  const svg = $('#wheel-svg');
+  if (svg) {
+    const defs = $('#wheel-defs');
+    const g = $('#wheel-segs');
+    const palette = [
+      ['#FF6B6B','#EE5253'], ['#0ABDE3','#48DBFB'], ['#FECA57','#FF9F43'],
+      ['#A29BFE','#6C5CE7'], ['#FF9FF3','#F368E0'], ['#1DD1A1','#10AC84'],
+      ['#54A0FF','#2E86DE'], ['#FF9F43','#EE5A24'],
+    ];
+    let defsHtml = `<linearGradient id="hub-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe08a"/><stop offset="1" stop-color="#f5a623"/></linearGradient>`;
+    let html = '';
+    prizes.forEach((p, i) => {
+      const c = palette[i % palette.length];
+      const gid = `seg-g${i}`;
+      defsHtml += `<linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c[0]}"/><stop offset="1" stop-color="${c[1]}"/></linearGradient>`;
+      const a0 = (i * seg - 90) * Math.PI / 180;
+      const a1 = ((i + 1) * seg - 90) * Math.PI / 180;
+      const x0 = 150 + 145 * Math.cos(a0), y0 = 150 + 145 * Math.sin(a0);
+      const x1 = 150 + 145 * Math.cos(a1), y1 = 150 + 145 * Math.sin(a1);
+      const big = seg > 180 ? 1 : 0;
+      const mid = (i * seg + seg / 2) - 90;
+      html += `<path d="M150 150 L${x0} ${y0} A145 145 0 ${big} 1 ${x1} ${y1} Z" fill="url(#${gid})" stroke="#fff" stroke-width="1"></path>`;
+      // 文字用屏幕水平方向定位在扇区中线半径上，保证任何角度都清晰可读
+      const name = (p.name || '奖项').slice(0, 6);
+      const gb = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + 'G' : Math.round(b / 1048576) + 'M');
+      const sub = [];
+      // 奖项名里已经写了数量时不再重复显示
+      if (!/\d/.test(name)) {
+        if (p.bytes > 0) sub.push('转存 ' + gb(p.bytes));
+        if (p.egress_bytes > 0) sub.push('下载 ' + gb(p.egress_bytes));
+      }
+      const midRad = (i * seg + seg / 2 - 90) * Math.PI / 180;
+      const cos = Math.cos(midRad), sin = Math.sin(midRad);
+      const rText = 100;
+      const tx = 150 + rText * cos;
+      const ty = 150 + rText * sin;
+      const lines = [];
+      const small = Math.max(9, fs - 4);
+      const total = (name ? 1 : 0) + sub.length;
+      const gap = small + 2;
+      let cursor = -((total - 1) * gap) / 2;
+      if (name) { lines.push({ text: name, size: fs, weight: 800, dy: cursor }); cursor += gap; }
+      for (const t of sub) { lines.push({ text: t, size: small, weight: 600, dy: cursor }); cursor += gap; }
+      for (const ln of lines) {
+        html += `<text x="${tx}" y="${ty + ln.dy}" text-anchor="middle" dominant-baseline="middle"
+          fill="#ffffff" font-size="${ln.size}" font-weight="${ln.weight}"
+          stroke="rgba(0,0,0,.5)" stroke-width="3" paint-order="stroke" stroke-linejoin="round"
+          style="pointer-events:none">${esc(ln.text)}</text>`;
+      }
+    });
+    defs.innerHTML = defsHtml;
+    g.innerHTML = html;
+  }
+  // 转盘旋转动画
+  const spinBtn = $('#spin-btn');
+  spinBtn && spinBtn.addEventListener('click', async () => {
+    spinBtn.disabled = true;
+    try {
+      const r = await api('/api/lottery', { method: 'POST' });
+      const idx = prizes.findIndex((p) => p.id === r.prize.id);
+      // 指针固定在正上方(-90°)。把目标扇区中心转到 -90° 需要的旋转量：
+      // midDeg + R ≡ -90  →  R ≡ -(midDeg + 90) = 90 - (idx*seg + seg/2)
+      const center = idx * seg + seg / 2;
+      const need = ((360 - center) % 360 + 360) % 360;
+      const target = 360 * 6 + need;
+      const wheel = $('#wheel-svg');
+      if (wheel) {
+        wheel.style.transition = 'transform 4.5s cubic-bezier(.12,.8,.18,1)';
+        wheel.style.transform = `rotate(${target}deg)`;
+      }
+      setTimeout(() => {
+        const res = $('#lottery-result');
+        if (res) res.innerHTML = `<div class="notice ok">${icon('checkCircle')}<div>恭喜抽中「${esc(r.prize.name)}」${r.prize.bytes > 0 ? ' · 转存 ' + esc(r.prize.text) : ''}${r.prize.egress_bytes > 0 ? ' · 下载 ' + esc(r.prize.egress_text) : ''}，券已发放！</div></div>`;
+        spinBtn.textContent = '已抽';
+      }, 4700);
+    } catch (e) { toast(e.message, 'error'); spinBtn.disabled = false; }
+  });
+}
+
+/* ================================================================== */
+/* 管理员：签到/抽奖配置                                              */
+/* ================================================================== */
+async function renderAdminDaily() {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('签到/抽奖');
+  let s, prizes;
+  try { [s, prizes] = await Promise.all([api('/api/admin/settings'), api('/api/admin/lottery-prizes')]); }
+  catch (e) { $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return; }
+  if (seq !== state.renderSeq) return;
+  state.lotteryPrizes = prizes;
+  $('#view').innerHTML = `
+    ${adminHead('DAILY', '签到 / 抽奖', '配置每日签到与每日抽奖；关闭后用户界面不再显示对应入口。', '')}
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><div class="section-title">${icon('calendar')}每日签到</div></div>
+        <div class="card-body stack" style="gap:14px">
+          <div class="switch-row"><div><div class="sr-title">启用每日签到</div><div class="sr-desc">关闭后用户看不到签到入口。</div></div><label class="switch"><input type="checkbox" data-set="checkin_enabled" data-kind="check" ${s.checkin_enabled !== false ? 'checked' : ''}></label></div>
+          <div class="field-row"><div class="field"><label>转存容量下限（GB，0 = 不奖）</label><input class="input" type="number" min="0" step="0.1" data-set="checkin_reward_min_bytes" data-kind="gb" value="${s.checkin_reward_min_bytes ? (s.checkin_reward_min_bytes / 1073741824).toFixed(2) : 0}"></div>
+            <div class="field"><label>转存容量上限（GB）</label><input class="input" type="number" min="0" step="0.1" data-set="checkin_reward_max_bytes" data-kind="gb" value="${s.checkin_reward_max_bytes ? (s.checkin_reward_max_bytes / 1073741824).toFixed(2) : 0}"></div></div>
+          <div class="field-row"><div class="field"><label>下载流量下限（GB，0 = 不奖）</label><input class="input" type="number" min="0" step="0.1" data-set="checkin_egress_min_bytes" data-kind="gb" value="${s.checkin_egress_min_bytes ? (s.checkin_egress_min_bytes / 1073741824).toFixed(2) : 0}"></div>
+            <div class="field"><label>下载流量上限（GB）</label><input class="input" type="number" min="0" step="0.1" data-set="checkin_egress_max_bytes" data-kind="gb" value="${s.checkin_egress_max_bytes ? (s.checkin_egress_max_bytes / 1073741824).toFixed(2) : 0}"></div></div>
+          <div class="hint" style="margin-top:-6px">两类奖励各自在范围内随机；连续签到越久越容易接近上限。转存容量用于入库，下载流量用于出库下载。</div>
+          <button class="btn btn-primary" data-act="settings-save">${icon('check')}保存签到设置</button>
+        </div></div>
+      <div class="card"><div class="card-head"><div class="section-title">${icon('gift')}每日抽奖</div></div>
+        <div class="card-body stack" style="gap:14px">
+          <div class="switch-row"><div><div class="sr-title">启用每日抽奖</div><div class="sr-desc">关闭后用户看不到抽奖入口。</div></div><label class="switch"><input type="checkbox" data-set="lottery_enabled" data-kind="check" ${s.lottery_enabled !== false ? 'checked' : ''}></label></div>
+          <button class="btn btn-primary" data-act="settings-save">${icon('check')}保存抽奖开关</button>
+        </div></div>
+    </div>
+    <div class="section-head mt28"><div class="section-title">${icon('gift')}抽奖奖项</div><button class="btn btn-sm btn-primary" data-act="prize-add">${icon('plus')}加奖项</button></div>
+    <div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>名称</th><th>转存容量</th><th>下载流量</th><th>权重</th><th>状态</th><th class="th-right">操作</th></tr></thead>
+      <tbody id="prize-rows"></tbody></table></div></div>
+    <div class="row mt16"><button class="btn btn-primary" data-act="prizes-save">${icon('check')}保存全部奖项</button></div>`;
+  paintPrizeRows();
+}
+
+function paintPrizeRows() {
+  const rows = $('#prize-rows');
+  if (!rows) return;
+  const prizes = state.lotteryPrizes || [];
+  rows.innerHTML = prizes.map((p) => `<tr>
+    <td><input class="input" data-pz="name" value="${esc(p.name)}" data-id="${p.id}" style="min-width:120px"></td>
+    <td><input class="input" type="number" min="0" step="0.1" data-pz="bytes" value="${p.bytes ? (p.bytes / 1073741824).toFixed(2) : 0}" style="width:90px"> GB</td>
+    <td><input class="input" type="number" min="0" step="0.1" data-pz="egress" value="${p.egress_bytes ? (p.egress_bytes / 1073741824).toFixed(2) : 0}" style="width:90px"> GB</td>
+    <td><input class="input" type="number" min="1" data-pz="weight" value="${p.weight}" style="width:70px"></td>
+    <td><span class="badge ${p.enabled ? 'badge-green' : 'badge'}">${p.enabled ? '启用' : '停用'}</span></td>
+    <td class="th-right"><button class="btn btn-ghost btn-sm" data-prize-del="${p.id}">${icon('trash')}</button></td>
+  </tr>`).join('') || `<tr><td colspan="6">${emptyState('gift', '还没有奖项，点击上方加奖项')}</td></tr>`;
 }

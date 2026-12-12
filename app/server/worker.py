@@ -350,8 +350,94 @@ def _mime(name: str) -> str:
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
+PARALLEL_MIN_SIZE = 16 * 1024 * 1024   # 16MB 以上才分片
+PARALLEL_PARTS = 4                     # 每文件连接数
+
+
 def _download(provider, remote: RemoteFile, part: Path, offset: int, task_id: str,
               file_id: str, on_progress) -> bool:
+    # 大文件全新下载用多连接分片，突破单连接限速
+    if offset == 0 and remote.size >= PARALLEL_MIN_SIZE and hasattr(provider, "open"):
+        if _download_parallel(provider, remote, part, task_id, on_progress):
+            return True
+        # 分片失败则回退单线程（清掉残留）
+        for tmp in part.parent.glob(part.name + ".p*"):
+            tmp.unlink(missing_ok=True)
+    return _download_sequential(provider, remote, part, offset, task_id, on_progress)
+
+
+def _download_parallel(provider, remote: RemoteFile, part: Path, task_id: str, on_progress) -> bool:
+    size = int(remote.size or 0)
+    if size <= 0:
+        return False
+    n = PARALLEL_PARTS
+    if size < n * 2 * 1024 * 1024:
+        n = max(1, size // (2 * 1024 * 1024) or 1)
+    seg = (size + n - 1) // n
+    segments = []
+    for i in range(n):
+        start = i * seg
+        if start >= size:
+            break
+        segments.append((start, min(start + seg, size)))
+
+    lock = threading.Lock()
+    done = [0]
+    errors: list[str] = []
+
+    def run_segment(idx: int, start: int, end: int) -> None:
+        length = end - start
+        tmp = part.with_name(f"{part.name}.p{idx}")
+        stream = None
+        try:
+            stream = provider.open(remote, start, length)
+            with open(tmp, "wb") as fh:
+                while True:
+                    if _cancelled(task_id):
+                        return
+                    chunk = stream.read(512 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    with lock:
+                        done[0] += len(chunk)
+                        on_progress(done[0])
+            if tmp.stat().st_size != length:
+                errors.append(f"分片 {idx} 大小不符")
+        except Exception as exc:
+            errors.append(str(exc))
+        finally:
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+    threads = []
+    for idx, (start, end) in enumerate(segments):
+        t = threading.Thread(target=run_segment, args=(idx, start, end), daemon=True)
+        threads.append(t)
+        t.start()
+    for t in threads:
+        t.join()
+
+    if _cancelled(task_id) or errors:
+        return False
+    # 按顺序合并分片
+    try:
+        with open(part, "wb") as out:
+            for idx in range(len(segments)):
+                tmp = part.with_name(f"{part.name}.p{idx}")
+                with open(tmp, "rb") as fh:
+                    shutil.copyfileobj(fh, out)
+                tmp.unlink(missing_ok=True)
+    except Exception:
+        return False
+    return part.stat().st_size == size
+
+
+def _download_sequential(provider, remote: RemoteFile, part: Path, offset: int, task_id: str,
+                         on_progress) -> bool:
     attempts = 3
     for attempt in range(attempts):
         if _cancelled(task_id):
