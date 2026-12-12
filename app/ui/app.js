@@ -340,6 +340,7 @@ function setMe(me) {
     // top-level flags from /api/auth/me drive nav & gates
     plans_enabled: !!me.plans_enabled,
     voucher_count: me.voucher_count || 0,
+    voucher_total: me.voucher_total || 0,
     balance_cents: me.balance_cents || 0,
     balance: me.balance || '0.00',
     pending_orders: me.pending_orders || 0,
@@ -624,7 +625,7 @@ function renderShell() {
       <nav class="nav">
         <div class="nav-label">我的空间</div>
         ${userNav.map((n) => navLink(n, current)).join('')}
-        <button class="nav-item" data-act="open-submit">${icon('plus')}<span>提交链接</span><span class="nav-badge">NEW</span></button>
+        <button class="nav-item" data-act="open-submit">${icon('plus')}<span>提交链接</span></button>
         ${adminNav.length ? `<div class="nav-label">管理员</div>${adminNav.map((n) => navLink(n, current)).join('')}` : ''}
       </nav>
       <div class="sidebar-spacer"></div>
@@ -649,10 +650,8 @@ function renderShell() {
     <nav class="mobile-nav">
       ${mobileLink({ route: 'dashboard', label: '概览', icon: 'home' }, current)}
       ${mobileLink({ route: 'files', label: '文件', icon: 'folder' }, current)}
-      ${me.plans_enabled ? mobileLink({ route: 'plans', label: '套餐', icon: 'wallet' }, current) : ''}
       ${mobileLink({ route: 'messages', label: '消息', icon: 'mail', badge: me.unread_messages || 0 }, current)}
-      ${mobileLink({ route: me.role === 'admin' ? 'account' : 'account', label: '我的', icon: 'user' }, current)}
-      <button class="mnav-more" data-act="mobile-more" aria-label="更多">${icon('grid')}<span>更多</span></button>
+      ${mobileLink({ route: 'account', label: '我的', icon: 'user' }, current, me.voucher_count || 0)}
     </nav>`;
   applyTheme(state.theme);
   router();
@@ -662,9 +661,10 @@ function navLink(n, current) {
   const badge = n.badge ? `<span class="nav-badge">${n.badge}</span>` : '';
   return `<a class="nav-item ${current === n.route ? 'active' : ''}" href="#/${n.route}">${icon(n.icon)}<span>${n.label}</span>${badge}</a>`;
 }
-function mobileLink(n, current) {
+function mobileLink(n, current, extraBadge = 0) {
   const badge = n.badge ? `<span class="nav-badge">${n.badge}</span>` : '';
-  return `<a href="#/${n.route}" class="${current === n.route ? 'active' : ''}">${icon(n.icon)}<span>${n.label}</span>${badge}</a>`;
+  const dot = extraBadge > 0 ? '<span class="nav-dot"></span>' : '';
+  return `<a href="#/${n.route}" class="${current === n.route ? 'active' : ''}">${icon(n.icon)}<span>${n.label}</span>${badge}${dot}</a>`;
 }
 
 function setRoute(route) {
@@ -806,7 +806,8 @@ async function renderDashboard() {
   const active = (data.recent_tasks || []).filter((t) => ['pending', 'resolving', 'transferring', 'downloading'].includes(t.status));
   const ready = (data.recent_tasks || []).filter((t) => t.status === 'ready');
   const balance = (me.balance_cents || 0) / 100;
-  const vouchers = me.voucher_count || 0;
+  const vouchers = me.voucher_count || 0;        // 待领取 + 待使用
+  const voucherTotal = me.voucher_total || 0;    // 含已生效
 
   // 通用（全局）额度
   const quotaTotal = u.quota_bytes;
@@ -816,6 +817,9 @@ async function renderDashboard() {
       <div class="ds-body"><div class="ds-value">${value}</div><div class="ds-label">${label}</div>
         <div class="ds-sub">${sub}</div></div></a>`;
 
+  const shortName = (p) => ({ quark: '夸克网盘', baidu: '百度网盘', baidu_fnos: '百度网盘',
+    pan123: '123 云盘', webdav: 'WebDAV' })[p] || p;
+  const provDesc = (p) => (p === 'baidu_fnos' ? '飞牛 P2P 通道' : p === 'webdav' ? '自定义地址' : '分享链接直下');
   const provCard = (p) => {
     const d = perProv[p];
     const avail = providers.includes(p);
@@ -823,7 +827,7 @@ async function renderDashboard() {
       return `<div class="card prov-card unavailable">
         <div class="row" style="gap:10px;align-items:center">
           <div class="account-logo ${p}">${providerLetter(p)}</div>
-          <div class="grow"><div class="pc-name">${providerLabel(p)}</div><div class="tiny muted">${avail ? '可用' : '暂无可用账号'}</div></div>
+          <div class="grow"><div class="pc-name">${shortName(p)}</div><div class="tiny muted">${avail ? provDesc(p) : '暂无可用账号'}</div></div>
           <span class="badge badge-rose">未开通</span>
         </div>
         <div class="tiny muted" style="margin-top:8px">如需使用请联系管理员开通该网盘权限。</div>
@@ -838,8 +842,8 @@ async function renderDashboard() {
       <div class="row-between" style="align-items:flex-start">
         <div class="row" style="gap:10px;align-items:center">
           <div class="account-logo ${p}">${providerLetter(p)}</div>
-          <div><div class="pc-name">${providerLabel(p)}</div>
-            <div class="tiny muted">${avail ? '可以提交该网盘链接' : '未配置账号，暂不可用'}</div></div>
+          <div><div class="pc-name">${shortName(p)}</div>
+            <div class="tiny muted">${avail ? provDesc(p) : '未配置账号，暂不可用'}</div></div>
         </div>
         ${planTag}
       </div>
@@ -881,16 +885,16 @@ async function renderDashboard() {
       ${card('账户余额', '¥' + balance.toFixed(2), '可直接抵扣套餐', 'wallet', '', '#/wallet')}
       ${card('转存容量', quotaTotal ? fmtBytes(u.remaining_bytes) : '不限', quotaTotal ? `共 ${fmtBytes(quotaTotal)}${u.quota_days ? ` · 每 ${u.quota_days} 天重置` : ''}` : '管理员未限制', 'archive', '', '#/account')}
       ${card('下载流量', egressTotal ? fmtBytes(u.egress_remaining_bytes || 0) : '不限', egressTotal ? `共 ${fmtBytes(egressTotal)}` : '管理员未限制', 'download', 'blue', '#/account')}
-      ${card('我的券', `${vouchers} 张`, vouchers ? '待领取/待使用' : '暂无可用券', 'ticket', 'amber', '#/grants')}
+      ${card('我的券', vouchers ? `${vouchers} 张待处理` : (voucherTotal ? `${voucherTotal} 张生效中` : '暂无'), vouchers ? '点「我的券」领取并使用' : (voucherTotal ? '已启用，正在抵扣额度' : '签到、抽奖或管理员赠送可获得'), 'ticket', 'amber', '#/grants')}
     </div>
 
     ${state.me && data.plans_enabled && data.plan && data.plan.plan_id ? `<div class="mt16">${planBanner(data.plan, u)}</div>` : ''}
 
     <div class="section-head mt28"><div class="section-title">${icon('server')}我的网盘与额度</div>
-      <span class="tiny muted">${allowed.length ? `已开通 ${allowed.length} 个网盘` : '未开通网盘'}</span></div>
+      <span class="tiny muted">转存＝网盘→服务器；下载＝服务器→你的设备${allowed.length ? `　·　已开通 ${allowed.length} 个` : ''}</span></div>
     <div class="prov-grid">${provCards}</div>
 
-    <div class="grid g2 mt16" style="align-items:start">
+    <div class="mt16">
       <div class="card quick-submit">
         <div class="row-between"><div class="section-title">${icon('link')}快速提交</div><span class="tiny muted">自动识别网盘</span></div>
         <div class="quick-input">
@@ -900,29 +904,12 @@ async function renderDashboard() {
         <div class="provider-pills mt12" style="margin-top:10px">
           ${providers.map((p) => `<span class="pill ${p}"><span class="dot"></span>${providerShort(p)}</span>`).join('')}
           ${providers.length ? '' : '<span class="tiny muted">暂无可用网盘，请联系管理员</span>'}
+          <span class="tiny muted" style="margin-left:auto">粘贴链接后点「开始」，服务器会先用对应网盘的转存额度下载</span>
         </div>
         <div class="quota-chips" style="margin-top:12px">
           <span class="badge badge-accent">${icon('speed')}${u.speed_kbps ? `${u.speed_kbps} KB/s` : '不限速'}</span>
           <span class="badge">${icon('list')}${u.max_tasks ? `最多 ${u.max_tasks} 个并发` : '并发不限'}</span>
           <span class="badge">${icon('calendar')}${u.retention_days || me.retention_days || 7} 天缓存</span>
-        </div>
-        ${me.plans_enabled ? `<div class="row" style="gap:8px;margin-top:10px">
-          <a class="btn btn-sm" href="#/plans">${icon('wallet')}${data.plan && data.plan.plan_id ? '查看 / 续费套餐' : '购买套餐'}</a>
-          <a class="btn btn-sm btn-ghost" href="#/grants">${icon('ticket')}我的券</a>
-        </div>` : ''}
-      </div>
-      <div class="stack">
-        <div class="grid g2">
-          <div class="card mini-stat"><div class="ms-icon">${icon('folder')}</div><div class="ms-value">${data.ready_count}</div><div class="ms-label">可下载任务</div></div>
-          <div class="card mini-stat indigo"><div class="ms-icon">${icon('refresh')}</div><div class="ms-value">${active.length}</div><div class="ms-label">进行中的任务</div></div>
-        </div>
-        <div class="card card-pad">
-          <div class="section-title" style="margin-bottom:8px">${icon('chart')}额度说明</div>
-          <div class="tiny muted" style="line-height:1.7">
-            转存容量：网盘 → 服务器，按任务实际大小扣减。<br>
-            下载流量：服务器 → 你的设备，按实际发送字节扣减。<br>
-            套餐若限定了网盘，只对该网盘的任务生效；其它网盘只用你的基础额度。
-          </div>
         </div>
       </div>
     </div>
@@ -1026,6 +1013,18 @@ function renderAccount() {
         <div class="kv"><span class="k">并发任务</span><span class="v">${u.max_tasks || '不限'}</span></div>
         <div class="kv"><span class="k">文件保留</span><span class="v">${u.retention_days || me.retention_days || 7} 天</span></div>
       </div>
+    </div>
+    <div class="section-head mt28"><div class="section-title">${icon('grid')}更多功能</div>
+      <span class="tiny muted">手机端底栏只保留最常用的 4 个入口，其余都在这里</span></div>
+    <div class="acct-links">
+      ${me.plans_enabled ? `<a class="card acct-link" href="#/plans">${icon('wallet')}<div><b>套餐</b><small>购买 / 续费</small></div></a>` : ''}
+      ${me.plans_enabled ? `<a class="card acct-link" href="#/orders">${icon('list')}<div><b>我的订单</b><small>支付 / 退款</small></div></a>` : ''}
+      <a class="card acct-link" href="#/wallet">${icon('creditCard')}<div><b>钱包</b><small>余额 ${esc(me.balance || '0.00')} 元</small></div></a>
+      <a class="card acct-link" href="#/grants">${icon('ticket')}<div><b>我的券</b><small>${me.voucher_count ? me.voucher_count + ' 张待处理' : '领取 / 使用'}</small></div></a>
+      ${(state.site && state.site.checkin_enabled) ? `<a class="card acct-link" href="#/checkin">${icon('calendar')}<div><b>签到</b><small>每日领容量</small></div></a>` : ''}
+      ${(state.site && state.site.lottery_enabled) ? `<a class="card acct-link" href="#/lottery">${icon('gift')}<div><b>抽奖</b><small>每日一次</small></div></a>` : ''}
+      <a class="card acct-link" href="#/messages">${icon('mail')}<div><b>消息</b><small>${me.unread_messages ? me.unread_messages + ' 条未读' : '站内私信'}</small></div></a>
+      <a class="card acct-link" data-act="open-submit" href="#">${icon('plus')}<div><b>提交链接</b><small>新建任务</small></div></a>
     </div>
     <div class="grid g2 mt16">
       <div class="card">
@@ -2405,17 +2404,6 @@ document.addEventListener('click', async (e) => {
       await refreshMe();
       if (state.route === 'grants') renderMyGrants(); else renderMessages();
     } catch (err) { toast(err.message, 'error'); giftUse.dataset.loading = 'false'; }
-    return;
-  }
-  const mobileMore = e.target.closest('[data-act="mobile-more"]');
-  if (mobileMore) {
-    e.preventDefault();
-    const links = navItems().filter((n) => !['dashboard', 'files'].includes(n.route));
-    openModal({
-      title: '全部功能',
-      body: `<div class="stack" style="gap:8px">${links.map((n) => `<a class="btn btn-block" href="#/${n.route}" style="justify-content:flex-start" data-modal-close>${icon(n.icon)}${n.label}${n.badge ? `<span class="nav-badge" style="margin-left:auto">${n.badge}</span>` : ''}</a>`).join('')}</div>`,
-      foot: '',
-    });
     return;
   }
   const msgReadAll = e.target.closest('[data-act="messages-read-all"]');

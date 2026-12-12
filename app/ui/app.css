@@ -1030,12 +1030,6 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .gift-icon svg { width: 18px; height: 18px; }
 .gift-title { font-weight: 700; font-size: 13px; }
 
-/* 移动端「更多」按钮 */
-.mnav-more { display: flex; flex-direction: column; align-items: center; gap: 2px;
-  background: none; border: 0; color: var(--muted); font-size: 10px; padding: 6px 4px; cursor: pointer; }
-.mnav-more svg { width: 20px; height: 20px; }
-.mnav-more span { font-size: 10px; }
-
 /* 概览：数据卡与网盘额度卡 */
 .dash-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 900px) { .dash-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -1060,3 +1054,16 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .pc-bar i { display: block; height: 100%; background: linear-gradient(90deg, #5eead4, #14b8a6); }
 .pc-bar.egress i { background: linear-gradient(90deg, #93c5fd, #3b82f6); }
 .text-rose { color: var(--rose); }
+
+/* 账户页功能入口 */
+.acct-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.acct-link { display: flex; align-items: center; gap: 10px; padding: 12px 14px; text-decoration: none; color: inherit; }
+.acct-link svg { width: 18px; height: 18px; color: var(--accent); flex: none; }
+.acct-link b { font-size: 13px; }
+.acct-link small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.acct-link:hover { border-color: var(--line-strong); }
+
+/* 移动端「我的」红点（有待处理券） */
+.mobile-nav .nav-dot { position: absolute; top: 6px; right: 28%; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--rose); }
+.mobile-nav a { position: relative; }

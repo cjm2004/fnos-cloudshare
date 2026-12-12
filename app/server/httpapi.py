@@ -42,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.15.1"
+API_VERSION = "1.15.2"
 
 
 class ApiError(Exception):
@@ -2619,6 +2619,7 @@ class App:
             "unread_messages": messages.unread_count(user["id"]),
             "pending_orders_review": pending_review,
             "voucher_count": grants.count_owned(user["id"]),
+            "voucher_total": grants.count_all(user["id"]),
             "voucher_total_bytes": int(usage.get("voucher_quota_bytes") or 0),
             "voucher_used_bytes": int(usage.get("voucher_used_bytes") or 0),
         }

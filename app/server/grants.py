@@ -63,13 +63,22 @@ def grant_json(row, now: int | None = None) -> dict[str, Any]:
 
 
 def count_owned(user_id: int) -> int:
-    """用户手上还有多少张券（未领取/已领取/已启用都算）。"""
+    """待处理券数量：未领取 + 已领取但还没用（active 已生效的不算）。"""
+    now = int(time.time())
+    with db.db() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM grants WHERE user_id=? AND status='pending' "
+            "AND (claim_until=0 OR claim_until>?)", (user_id, now)).fetchone()
+    return int(row[0] or 0)
+
+
+def count_all(user_id: int) -> int:
+    """用户名下所有未失效券（含已生效的）。"""
     now = int(time.time())
     with db.db() as conn:
         row = conn.execute(
             "SELECT COUNT(*) FROM grants WHERE user_id=? AND status IN ('pending','active') "
-            "AND (expires_at=0 OR expires_at>?) AND (claim_until=0 OR claim_until>? OR claimed=1)",
-            (user_id, now, now)).fetchone()
+            "AND (expires_at=0 OR expires_at>?)", (user_id, now)).fetchone()
     return int(row[0] or 0)
 
 
