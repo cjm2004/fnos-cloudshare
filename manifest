@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.14.4
+version               = 1.15.0
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.14.4：修复首页快速提交识别不了 123 云盘新版分享链接（随机子域 share.123pan.cn/123pan/...）。
+changelog             = 1.15.0：购买套餐支持选择数量（多份合并一笔订单，时长类按份顺延、一次性额度按份叠加）。

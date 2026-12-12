@@ -94,7 +94,8 @@ def plan_status(user: dict) -> dict[str, Any]:
     }
 
 
-def apply_plan(user_id: int, plan: dict, order_no: str = "") -> dict[str, Any]:
+def apply_plan(user_id: int, plan: dict, order_no: str = "",
+               quantity: int = 1) -> dict[str, Any]:
     """Grant ``plan`` additively: base limits stay, plan adds quota + validity.
 
     - validity extends from the current expiry (renewal stacks)
@@ -103,24 +104,27 @@ def apply_plan(user_id: int, plan: dict, order_no: str = "") -> dict[str, Any]:
     - speed / concurrency / retention / providers are resolved at runtime by
       ``services.effective_limits`` using "the more permissive side wins"
     """
+    quantity = max(1, min(99, int(quantity or 1)))
     now = int(time.time())
     with db.db() as conn:
         row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not row:
             raise ValueError("用户不存在")
         user = dict(row)
-        days = int(plan["duration_days"] or 0)
+        days = int(plan["duration_days"] or 0) * quantity
+        quota_days = int(plan["quota_days"] or 0)
         active = plan_active(user)
         current_expiry = int(user.get("plan_expires_at") or 0)
         base = current_expiry if (active and current_expiry) else now
         expires = base + days * 86400 if days > 0 else 0
         grant = int(plan["quota_bytes"] or 0)
-        if active:
-            previous_grant = int(user.get("plan_quota_bytes") or 0)
-            if previous_grant > 0 and grant > 0:
-                grant = max(previous_grant, grant)
-            elif previous_grant > 0:
-                grant = previous_grant
+        previous_grant = int(user.get("plan_quota_bytes") or 0) if active else 0
+        if quota_days == -1 and grant > 0:
+            # 一次性套餐（用完为止）：购买 N 份 = 额度叠加 N 份
+            grant = (previous_grant or 0) + grant * quantity
+        elif previous_grant > 0:
+            # 周期套餐：额度不叠加，续费只延长时间
+            grant = max(previous_grant, grant) if grant > 0 else previous_grant
         started = int(user.get("plan_started_at") or now) if active else now
         conn.execute(
             "UPDATE users SET plan_id=?, plan_name=?, plan_started_at=?, plan_expires_at=?,"
@@ -184,6 +188,7 @@ def order_json(row) -> dict[str, Any]:
         "order_no": row["order_no"],
         "plan_id": row["plan_id"],
         "plan_name": row["plan_name"],
+        "quantity": int(row["quantity"] or 1) if "quantity" in row.keys() else 1,
         "amount_cents": int(row["amount_cents"] or 0),
         "amount": payments.money(row["amount_cents"]),
         "channel": row["channel"],
@@ -205,17 +210,19 @@ def get_order(order_no: str):
             "SELECT * FROM orders WHERE order_no=?", (order_no,)).fetchone())
 
 
-def create_order(user: dict, plan: dict, channel: str) -> dict[str, Any]:
+def create_order(user: dict, plan: dict, channel: str, quantity: int = 1) -> dict[str, Any]:
     if channel not in payments.CHANNELS:
         raise ValueError("不支持的支付方式")
+    quantity = max(1, min(99, int(quantity or 1)))
     now = int(time.time())
     order_no = payments.new_order_no()
+    amount = int(plan["price_cents"] or 0) * quantity
     with db.db() as conn:
         conn.execute(
-            "INSERT INTO orders(order_no,user_id,plan_id,plan_name,amount_cents,channel,"
-            "status,created_at,expires_at) VALUES (?,?,?,?,?,?,'pending',?,?)",
-            (order_no, user["id"], int(plan["id"]), plan["name"],
-             int(plan["price_cents"] or 0), channel, now, now + 1800))
+            "INSERT INTO orders(order_no,user_id,plan_id,plan_name,quantity,amount_cents,channel,"
+            "status,created_at,expires_at) VALUES (?,?,?,?,?,?,?,'pending',?,?)",
+            (order_no, user["id"], int(plan["id"]), plan["name"], quantity, amount,
+             channel, now, now + 1800))
     return order_json(get_order(order_no))
 
 
@@ -238,7 +245,8 @@ def mark_paid(order_no: str, trade_no: str = "", raw: str = "") -> dict[str, Any
     else:
         plan = get_plan(int(order["plan_id"]))
         if plan:
-            apply_plan(int(order["user_id"]), plan, order_no)
+            qty = int(order.get("quantity") or 1) if "quantity" in order.keys() else 1
+            apply_plan(int(order["user_id"]), plan, order_no, quantity=qty)
     db.audit("order.paid", f"{order['plan_name']} {payments.money(order['amount_cents'])}",
              actor_id=int(order["user_id"]), actor_name="")
     return order_json(get_order(order_no))

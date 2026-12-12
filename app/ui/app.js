@@ -2863,7 +2863,7 @@ async function renderPlans() {
       </div>`).join('') || `<div class="card card-pad">${emptyState('wallet', '暂无在售套餐', '请联系管理员。')}</div>`}
     ${d.orders && d.orders.length ? `<div class="section-head mt28"><div class="section-title">${icon('list')}我的订单</div></div>
       <div class="card card-pad">${d.orders.map((o) => `<div class="order-row">
-        <div><b>${esc(o.plan_name)}</b><div class="tiny muted">${esc(o.order_no)} · ${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</div></div>
+        <div><b>${esc(o.plan_name)}${o.quantity > 1 ? ` <span class="badge">×${o.quantity}</span>` : ''}</b><div class="tiny muted">${esc(o.order_no)} · ${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</div></div>
         <div class="row" style="gap:10px"><span class="mono">¥${esc(o.amount)}</span>
         <span class="badge ${o.status === 'paid' ? 'badge-green' : o.status === 'closed' ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : o.status === 'closed' ? '已关闭' : '待支付'}</span></div>
       </div>`).join('')}</div>` : ''}`;
@@ -2875,42 +2875,100 @@ function openBuyModal(planId) {
   const plan = (d.plans || []).find((p) => String(p.id) === String(planId));
   if (!plan) return;
   const balanceCents = state.me.balance_cents || 0;
-  const priceCents = Math.round(Number(plan.price) * 100);
+  const unitCents = Math.round(Number(plan.price) * 100);
   const hasBalanceChannel = (d.channels || []).includes('balance');
   const channels = (d.channels || []).filter((c) => ['manual', 'alipay', 'wxpay', 'balance'].includes(c));
   const label = { manual: '联系管理员 / 手动确认', alipay: '支付宝', wxpay: '微信支付', balance: '余额支付' };
-  const balanceEnough = balanceCents >= priceCents;
+  const qtyMax = 99;
   const body = `<div class="stack" style="gap:14px">
     <div class="card card-pad" style="background:var(--panel-2)">
-      <div class="row-between"><b>${esc(plan.name)}</b><span class="mono">¥${esc(plan.price)}</span></div>
-      <div class="tiny muted" style="margin-top:6px">${plan.duration_days ? plan.duration_days + ' 天有效期' : '长期有效'}${plan.plan_id ? ' · 续费顺延' : ''}</div>
+      <div class="row-between"><b>${esc(plan.name)}</b><span class="mono" id="buy-unit">¥${esc(plan.price)} / 份</span></div>
+      <div class="tiny muted" style="margin-top:6px">${plan.duration_days ? plan.duration_days + ' 天有效期' : '长期有效'}${plan.plan_id ? ' · 续费顺延' : ''}${plan.quota_days === -1 ? ' · 一次性额度，多份叠加' : ''}</div>
+    </div>
+    <div class="field"><label>购买数量</label>
+      <div class="row" style="gap:8px;align-items:center">
+        <button class="btn btn-sm" type="button" id="qty-minus">−</button>
+        <input class="input" id="buy-qty" type="number" min="1" max="${qtyMax}" step="1" value="1" style="max-width:110px;text-align:center">
+        <button class="btn btn-sm" type="button" id="qty-plus">＋</button>
+        <span class="tiny muted" id="buy-qty-hint" style="margin-left:6px"></span>
+      </div>
+      <div class="hint">多份会合并为一笔订单；时长类套餐按份数顺延，一次性额度类按份数叠加。</div>
+    </div>
+    <div class="card card-pad" style="background:var(--panel-2)">
+      <div class="row-between"><span class="tiny muted">合计</span><b class="mono" id="buy-total" style="font-size:18px">¥${(unitCents / 100).toFixed(2)}</b></div>
+      <div class="tiny muted" id="buy-days" style="margin-top:6px"></div>
     </div>
     <div class="field"><label>支付方式</label>
-      <div class="stack" style="gap:8px">
-        ${channels.map((c, i) => {
+      <div class="stack" style="gap:8px" id="buy-channels">
+        ${channels.map((c) => {
           const isBalance = c === 'balance';
-          const disabled = isBalance && !balanceEnough;
-          const desc = isBalance
-            ? `余额 ¥${(balanceCents / 100).toFixed(2)}` + (balanceEnough ? `，抵扣后剩 ¥${((balanceCents - priceCents) / 100).toFixed(2)}` : `，还差 ¥${((priceCents - balanceCents) / 100).toFixed(2)}`)
-            : '';
-          return `<label class="pay-channel ${disabled ? 'disabled' : ''}"><input type="radio" name="paych" value="${c}" ${i === 0 && !disabled ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${icon(c === 'balance' ? 'wallet' : c === 'wxpay' ? 'wallet' : c === 'alipay' ? 'wallet' : 'user')}${label[c]}${desc ? `<em>${desc}</em>` : ''}</span></label>`;
+          const disabled = isBalance && balanceCents < unitCents;
+          return `<label class="pay-channel ${disabled ? 'disabled' : ''}"><input type="radio" name="paych" value="${c}" ${disabled ? 'disabled' : ''}><span>${icon('wallet')}${label[c]}<em data-ch="${c}"></em></span></label>`;
         }).join('')}
         ${channels.length ? '' : '<div class="tiny" style="color:var(--rose)">当前没有可用的支付方式，请联系管理员。</div>'}
       </div>
     </div>
     ${d.manual_note ? `<div class="notice info">${icon('info')}<div>${esc(d.manual_note)}</div></div>` : ''}
   </div>`;
-  const canPay = channels.some((c) => c !== 'balance') || (hasBalanceChannel && balanceEnough);
   openModal({
     title: '购买套餐', sub: esc(plan.name), body,
-    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="buy-go" ${canPay ? '' : 'disabled'}>${icon('check')}确认支付</button>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="buy-go">${icon('check')}确认支付</button>`,
     onMount(root) {
-      root.querySelector('#buy-go')?.addEventListener('click', async () => {
+      const qtyInput = root.querySelector('#buy-qty');
+      const totalEl = root.querySelector('#buy-total');
+      const daysEl = root.querySelector('#buy-days');
+      const hintEl = root.querySelector('#buy-qty-hint');
+      const goBtn = root.querySelector('#buy-go');
+      const readQty = () => {
+        let q = Math.round(Number(qtyInput.value || 1));
+        if (!Number.isFinite(q) || q < 1) q = 1;
+        if (q > qtyMax) q = qtyMax;
+        return q;
+      };
+      const sync = () => {
+        const q = readQty();
+        qtyInput.value = String(q);
+        const total = unitCents * q;
+        totalEl.textContent = '¥' + (total / 100).toFixed(2);
+        hintEl.textContent = q > 1 ? `共 ${q} 份` : '';
+        const bits = [];
+        if (plan.duration_days) bits.push(`有效期 ${plan.duration_days * q} 天`);
+        if (plan.quota_days === -1) bits.push('一次性额度按份数叠加');
+        daysEl.textContent = bits.join(' · ');
+        // 余额渠道可用性/文案
+        root.querySelectorAll('[data-ch]').forEach((el) => {
+          const c = el.dataset.ch;
+          if (c !== 'balance') { el.textContent = ''; return; }
+          const radio = el.closest('label').querySelector('input');
+          const enough = balanceCents >= total;
+          el.textContent = enough
+            ? `余额 ¥${(balanceCents / 100).toFixed(2)}，抵扣后剩 ¥${((balanceCents - total) / 100).toFixed(2)}`
+            : `余额 ¥${(balanceCents / 100).toFixed(2)}，还差 ¥${((total - balanceCents) / 100).toFixed(2)}`;
+          el.closest('label').classList.toggle('disabled', !enough);
+          radio.disabled = !enough;
+          if (!enough && radio.checked) radio.checked = false;
+        });
+        // 默认选中第一个可用渠道
+        const checked = root.querySelector('input[name=paych]:checked');
+        if (!checked) {
+          const first = Array.from(root.querySelectorAll('input[name=paych]')).find((r) => !r.disabled);
+          if (first) first.checked = true;
+        }
+        const anyUsable = Array.from(root.querySelectorAll('input[name=paych]')).some((r) => !r.disabled);
+        if (goBtn) goBtn.disabled = !anyUsable;
+      };
+      root.querySelector('#qty-minus').addEventListener('click', () => { qtyInput.value = String(Math.max(1, readQty() - 1)); sync(); });
+      root.querySelector('#qty-plus').addEventListener('click', () => { qtyInput.value = String(Math.min(qtyMax, readQty() + 1)); sync(); });
+      qtyInput.addEventListener('input', sync);
+      qtyInput.addEventListener('blur', sync);
+      sync();
+      goBtn?.addEventListener('click', async () => {
         const channel = (root.querySelector('input[name=paych]:checked') || {}).value;
         if (!channel) { toast('请选择支付方式', 'error'); return; }
-        const btn = root.querySelector('#buy-go'); btn.dataset.loading = 'true';
+        const quantity = readQty();
+        goBtn.dataset.loading = 'true';
         try {
-          const order = await api('/api/orders', { method: 'POST', body: { plan_id: plan.id, channel } });
+          const order = await api('/api/orders', { method: 'POST', body: { plan_id: plan.id, channel, quantity } });
           if (order.status === 'paid') {
             await refreshMe();
             toast('余额支付成功，套餐已开通', 'success');
@@ -2921,7 +2979,7 @@ function openBuyModal(planId) {
           if (order.code_url) { openPayQr(order); return; }
           openManualPay(order);
         } catch (e) { toast(e.message, 'error'); }
-        finally { if (btn) btn.dataset.loading = 'false'; }
+        finally { if (goBtn) goBtn.dataset.loading = 'false'; }
       });
     },
   });
@@ -3142,7 +3200,7 @@ async function renderAdminOrders() {
       <tbody>${list.map((o) => `<tr>
         <td class="mono tiny">${esc(o.order_no)}</td>
         <td>${esc(o.username || '-')}</td>
-        <td>${esc(o.plan_name)}</td>
+        <td>${esc(o.plan_name)}${o.quantity > 1 ? ` <span class="badge">×${o.quantity}</span>` : ''}</td>
         <td class="mono">¥${esc(o.amount)}</td>
         <td>${esc({ wxpay: '微信', alipay: '支付宝', manual: '手动/扫码' }[o.channel] || o.channel)}</td>
         <td><span class="badge ${o.status === 'paid' ? 'badge-green' : (o.status === 'closed' || o.status === 'canceled') ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : (o.status === 'closed' || o.status === 'canceled') ? '已关闭' : (o.channel === 'manual' ? '待确认' : '待支付')}</span></td>
@@ -3649,7 +3707,7 @@ async function renderMyOrders() {
       <thead><tr><th>订单号</th><th>套餐</th><th>金额</th><th>渠道</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
       <tbody>${list.map((o) => `<tr>
         <td class="mono tiny">${esc(o.order_no)}</td>
-        <td>${esc(o.plan_name)}</td>
+        <td>${esc(o.plan_name)}${o.quantity > 1 ? ` <span class="badge">×${o.quantity}</span>` : ''}</td>
         <td class="nowrap">¥${esc(o.amount)}</td>
         <td>${o.channel === 'manual' ? '手动/扫码' : o.channel === 'alipay' ? '支付宝' : '微信'}</td>
         <td><span class="badge ${clsOf(o)}">${statusOf(o)}</span></td>

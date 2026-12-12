@@ -42,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.14.4"
+API_VERSION = "1.15.0"
 
 
 class ApiError(Exception):
@@ -2131,11 +2131,17 @@ class App:
         available = self._pay_channels()
         if channel not in available:
             raise ApiError("该支付方式暂不可用", 400, "channel_unavailable")
+        try:
+            quantity = int(body.get("quantity") or 1)
+        except (TypeError, ValueError):
+            quantity = 1
+        quantity = max(1, min(99, quantity))
         plan = plans.plan_json(row)
+        total_cents = int(row["price_cents"] or 0) * quantity
         if channel == "balance":
-            if wallet.balance(self.user["id"]) < int(row["price_cents"] or 0):
+            if wallet.balance(self.user["id"]) < total_cents:
                 raise ApiError("余额不足，请先充值", 400, "insufficient_balance")
-            order = plans.create_order(self.user, row, "balance")
+            order = plans.create_order(self.user, row, "balance", quantity=quantity)
             try:
                 wallet.debit(self.user["id"], int(order["amount_cents"] or 0), "purchase",
                              note=f"购买 {plan['name']}", ref=order["order_no"])
@@ -2144,7 +2150,7 @@ class App:
                 raise ApiError("余额不足，请先充值", 400, "insufficient_balance")
             plans.mark_paid(order["order_no"], trade_no="balance")
             return {"ok": True, "data": plans.order_json(plans.get_order(order["order_no"]))}
-        order = plans.create_order(self.user, row, channel)
+        order = plans.create_order(self.user, row, channel, quantity=quantity)
         notify_base = self._notify_base(ctx)
         try:
             if channel == "manual":

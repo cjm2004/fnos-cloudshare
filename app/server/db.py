@@ -270,6 +270,7 @@ CREATE TABLE IF NOT EXISTS orders (
     plan_id INTEGER NOT NULL DEFAULT 0,
     kind TEXT NOT NULL DEFAULT 'plan',
     plan_name TEXT NOT NULL DEFAULT '',
+    quantity INTEGER NOT NULL DEFAULT 1,
     amount_cents INTEGER NOT NULL DEFAULT 0,
     channel TEXT NOT NULL DEFAULT 'manual',
     status TEXT NOT NULL DEFAULT 'pending',
@@ -532,6 +533,9 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
         ):
             if name not in grant_cols:
                 conn.execute(f"ALTER TABLE grants ADD COLUMN {name} {ddl}")
+        order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)")}
+        if "quantity" not in order_cols:
+            conn.execute("ALTER TABLE orders ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
         dl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(download_logs)")}
         if "duration_ms" not in dl_cols:
             conn.execute("ALTER TABLE download_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0")
