@@ -767,11 +767,11 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     margin-bottom: 18px; position: sticky; top: 0; z-index: 30;
     padding: 8px 10px; border-radius: 16px;
-    background: rgba(13,21,35,.62); border: 1px solid rgba(255,255,255,.12);
+    background: rgba(16,24,38,.82); border: 1px solid rgba(255,255,255,.14);
     -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
     box-shadow: 0 10px 30px -18px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.1);
   }
-  [data-theme="light"] .mobile-top { background: rgba(255,255,255,.6); border-color: rgba(255,255,255,.9); }
+  [data-theme="light"] .mobile-top { background: rgba(255,255,255,.84); border-color: rgba(15,23,42,.08); }
   body.glass-off .mobile-top { background: var(--panel) !important; border-color: var(--line) !important; }
   .mobile-brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14px; }
   .mobile-admin-links { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 18px; }
@@ -784,17 +784,13 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .mobile-nav {
     display: flex; position: fixed; left: 12px; right: 12px; bottom: calc(10px + env(safe-area-inset-bottom));
     z-index: 50; padding: 6px; border-radius: 20px;
-    background: rgba(13,21,35,.72); border: 1px solid rgba(255,255,255,.14);
+    background: rgba(16,24,38,.88); border: 1px solid rgba(255,255,255,.16);
     backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%);
     box-shadow: 0 24px 60px -24px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.12);
     justify-content: space-around; align-items: center; overflow: visible;
     touch-action: none;
   }
-  [data-theme="light"] .mobile-nav { background: rgba(255,255,255,.62); border-color: rgba(255,255,255,.9); }
-  .mobile-nav a { display: flex; flex-direction: column; align-items: center; gap: 3px; color: var(--muted); font-size: 9px; padding: 6px 9px; border-radius: 11px; min-width: 48px; }
-  .mobile-nav a svg { width: 19px; height: 19px; }
-  .mobile-nav.is-glass a.active { color: var(--accent); background: transparent; }
-  .mobile-nav.is-flat a.active { color: var(--accent); background: var(--accent-soft); }
+  [data-theme="light"] .mobile-nav { background: rgba(255,255,255,.86); border-color: rgba(15,23,42,.08); }
   .page-title { font-size: 23px; }
   .quota-card { flex-direction: column; align-items: flex-start; gap: 16px; }
   .quota-card { flex-direction: row; align-items: center; gap: 16px; padding: 18px; }
@@ -1077,41 +1073,49 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .mobile-nav a { position: relative; }
 
 
-/* ================= 底栏：玻璃 + 水珠 ================= */
-.mobile-nav .dock-drop {
-  position: absolute; top: 50%; left: 0; height: 44px; width: 48px;
-  transform: translate(-50%, -50%); pointer-events: none; z-index: 0;
-  border-radius: 45% 45% 42% 42% / 48% 48% 40% 40%;
-  background:
-    radial-gradient(90% 70% at 34% 18%, rgba(230,255,252,.95) 0%, rgba(150,248,232,.75) 34%, rgba(45,212,191,.42) 68%, rgba(13,148,136,.30) 100%);
-  box-shadow:
-    0 10px 22px -10px rgba(20,184,166,.85),
-    0 2px 6px rgba(13,148,136,.25),
-    inset 0 2px 5px rgba(255,255,255,.85),
-    inset 0 -4px 10px rgba(13,148,136,.32);
-  border: 1px solid rgba(255,255,255,.6);
-  opacity: 1;
-  transition: left .32s cubic-bezier(.34,1.28,.64,1), width .32s ease, opacity .2s ease, transform .18s ease;
+/* ================= 底栏：酷安式胶囊 + 选中展开 ================= */
+.mobile-nav { gap: 2px; padding: 6px; border-radius: 999px; }
+.mobile-nav .dock-glow {
+  position: absolute; top: 6px; left: 0; bottom: 6px; width: 0; border-radius: 999px;
+  pointer-events: none; z-index: 0;
+  background: rgba(255,255,255,.16);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 8px 20px -12px rgba(0,0,0,.55);
+  transition: transform .4s cubic-bezier(.32,1.22,.58,1), width .4s cubic-bezier(.32,1.22,.58,1);
 }
-/* 水珠高光：顶部偏左的一点反光 */
-.mobile-nav .dock-drop::before {
-  content: ''; position: absolute; left: 22%; top: 12%; width: 42%; height: 34%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(255,255,255,.95), rgba(255,255,255,0));
-  filter: blur(.4px);
+[data-theme="light"] .mobile-nav .dock-glow {
+  background: rgba(13,148,136,.12);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 8px 20px -14px rgba(13,148,136,.45);
 }
-/* 拖动时水珠略微鼓起 */
-.mobile-nav .dock-drop.is-dragging { transform: translate(-50%, -50%) scale(1.08); transition: none; }
+body.glass-off .mobile-nav .dock-glow { background: var(--accent-soft); box-shadow: none; }
 
-/* 水珠即时跟随（无补间） */
-.mobile-nav .dock-drop.no-anim { transition: none !important; }
+.mobile-nav .dock-item {
+  position: relative; z-index: 1; flex: 0 0 auto; height: 46px;
+  display: flex; align-items: center; gap: 0; padding: 0 13px; border-radius: 999px;
+  color: var(--muted); text-decoration: none;
+  transition: color .22s ease, padding .4s cubic-bezier(.32,1.22,.58,1), gap .4s cubic-bezier(.32,1.22,.58,1);
+}
+.mobile-nav .di-icon { position: relative; display: grid; place-items: center; flex: none; }
+.mobile-nav .di-icon svg { width: 21px; height: 21px; transition: transform .3s cubic-bezier(.32,1.3,.6,1); }
+.mobile-nav .di-label {
+  max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
+  font-size: 12.5px; font-weight: 700; letter-spacing: .2px;
+  transition: max-width .4s cubic-bezier(.32,1.22,.58,1), opacity .18s ease .05s;
+}
+.mobile-nav .dock-item.active { color: var(--accent); gap: 7px; padding: 0 16px 0 13px; }
+.mobile-nav .dock-item.active .di-label { max-width: 72px; opacity: 1; }
+.mobile-nav .dock-item.active .di-icon svg { transform: scale(1.05); }
+.mobile-nav .dock-item.dock-hover { color: var(--text); }
+.mobile-nav .dock-item.dock-hover .di-icon svg { transform: scale(1.12); }
 .mobile-nav.is-dragging .dock-item { transition: color .12s ease; }
+.mobile-nav .dock-item .nav-badge { position: absolute; top: -4px; right: -8px; }
+.mobile-nav .dock-item .nav-dot { position: absolute; top: 0; right: -3px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--rose); }
 
 /* ================= 移动端点击反馈清理（去掉方框闪烁） ================= */
 html, body { -webkit-tap-highlight-color: rgba(0,0,0,0); }
 *, *::before, *::after { -webkit-tap-highlight-color: rgba(0,0,0,0); }
 button, a, label, input, select, textarea,
-.btn, .icon-btn, .nav-item, .dock-item, .pay-channel, .check, .dock-drop {
+.btn, .icon-btn, .nav-item, .dock-item, .pay-channel, .check, .dock-glow {
   -webkit-tap-highlight-color: rgba(0,0,0,0) !important;
   -webkit-touch-callout: none;
 }

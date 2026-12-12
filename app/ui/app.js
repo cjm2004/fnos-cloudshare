@@ -672,55 +672,52 @@ function renderShell() {
       </div>
       <div class="content" id="view"></div>
     </div>
-    <nav class="mobile-nav ${glassOn ? 'is-glass' : 'is-flat'}" id="mobile-dock" style="--dock-count:${dockItems.length}">
-      <span class="dock-drop" id="dock-drop"></span>
+    <nav class="mobile-nav ${glassOn ? 'is-glass' : 'is-flat'}" id="mobile-dock">
+      <span class="dock-glow" id="dock-glow"></span>
       ${dockItems.map((n, i) => `<a href="#/${n.route}" class="dock-item ${current === n.route ? 'active' : ''}"
-        data-dock-index="${i}" data-dock-route="${n.route}">${icon(n.icon)}<span>${n.label}</span>${
+        data-dock-index="${i}" data-dock-route="${n.route}">
+        <span class="di-icon">${icon(n.icon)}${
           n.route === 'messages' && me.unread_messages ? `<em class="nav-badge">${me.unread_messages}</em>` : ''}${
-          n.route === 'account' && me.voucher_count ? '<i class="nav-dot"></i>' : ''}</a>`).join('')}
+          n.route === 'account' && me.voucher_count ? '<i class="nav-dot"></i>' : ''}</span>
+        <span class="di-label">${n.label}</span></a>`).join('')}
     </nav>`;
   applyTheme(state.theme);
   bindDockDrag();
   router();
 }
 
-/* 底栏：水珠跟随手指滑动，松手即切换 */
+/* 底栏：手指拖动高亮跟随，松手选中离手指最近的一项（点击照常切换） */
 function bindDockDrag() {
   const dock = $('#mobile-dock');
   if (!dock) return;
   const items = Array.from(dock.querySelectorAll('.dock-item'));
-  const drop = $('#dock-drop');
-  if (!items.length || !drop) return;
+  const glow = $('#dock-glow');
+  if (!items.length || !glow) return;
 
-  const centerOf = (el) => {
-    // 相对 dock 内容盒的中心（扣除 dock padding）
+  const moveGlow = (el, animate = true) => {
     const dockRect = dock.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    return (r.left + r.width / 2) - dockRect.left;
+    glow.style.transition = animate ? '' : 'none';
+    glow.style.width = `${r.width}px`;
+    glow.style.transform = `translateX(${r.left - dockRect.left}px)`;
   };
-  const widthOf = (el) => Math.max(40, el.getBoundingClientRect().width - 6);
-
-  let placed = false;
-  const place = (el, animate = true) => {
-    drop.style.transition = animate ? '' : 'none';
-    if (!animate) drop.classList.add('no-anim');
-    drop.style.left = `${centerOf(el)}px`;
-    drop.style.width = `${widthOf(el)}px`;
-    if (!animate) requestAnimationFrame(() => drop.classList.remove('no-anim'));
-    placed = true;
-  };
-
   const activeEl = dock.querySelector('.dock-item.active') || items[0];
-  requestAnimationFrame(() => place(activeEl, false));
+  const syncGlow = (animate = false) => moveGlow(dock.querySelector('.dock-item.active') || activeEl, animate);
+  requestAnimationFrame(() => syncGlow(false));
+  setTimeout(() => syncGlow(false), 60);
+  setTimeout(() => syncGlow(false), 420);   // 文字展开动画结束后再对齐一次
+  window.addEventListener('resize', () => syncGlow(false));
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => syncGlow(false));
+    items.forEach((el) => ro.observe(el));
+    ro.observe(dock);
+  }
 
   let dragging = false;
   let startX = 0;
-  let currentIndex = items.indexOf(activeEl);
-  let hoverIndex = currentIndex;
-
+  let hoverIndex = -1;
   const nearestIndex = (clientX) => {
-    let best = currentIndex;
-    let bestDist = Infinity;
+    let best = 0, bestDist = Infinity;
     items.forEach((el, i) => {
       const r = el.getBoundingClientRect();
       const d = Math.abs(clientX - (r.left + r.width / 2));
@@ -732,43 +729,33 @@ function bindDockDrag() {
     if (idx === hoverIndex) return;
     hoverIndex = idx;
     items.forEach((el, i) => el.classList.toggle('dock-hover', i === idx));
-    place(items[idx], false);   // 拖动时实时跟手，不做补间
-  };
-
-  const begin = (x) => {
-    dragging = true;
-    startX = x;
-    dock.classList.add('is-dragging');
-    drop.classList.add('is-dragging');
-  };
-  const move = (x, ev) => {
-    if (!dragging) return;
-    highlight(nearestIndex(x));
-    if (ev && Math.abs(x - startX) > 6 && ev.cancelable) ev.preventDefault();
+    if (items[idx]) moveGlow(items[idx], false);
   };
   const end = (x, canceled) => {
     if (!dragging) return;
-    const idx = canceled ? currentIndex : nearestIndex(x);
     dragging = false;
     dock.classList.remove('is-dragging');
-    drop.classList.remove('is-dragging');
     items.forEach((el) => el.classList.remove('dock-hover'));
+    const idx = canceled ? items.indexOf(activeEl) : nearestIndex(x);
     const target = items[Math.max(0, Math.min(items.length - 1, idx))];
-    hoverIndex = idx;
     if (target) {
-      place(target, true);
+      moveGlow(target, true);
       const route = target.dataset.dockRoute;
       if (!canceled && route && route !== state.route) location.hash = '#/' + route;
     }
+    hoverIndex = -1;
   };
 
   dock.addEventListener('touchstart', (ev) => {
     if (ev.touches.length !== 1) return;
-    begin(ev.touches[0].clientX);
+    dragging = true; startX = ev.touches[0].clientX;
+    dock.classList.add('is-dragging');
   }, { passive: true });
   dock.addEventListener('touchmove', (ev) => {
     if (!dragging || !ev.touches.length) return;
-    move(ev.touches[0].clientX, ev);
+    const x = ev.touches[0].clientX;
+    highlight(nearestIndex(x));
+    if (Math.abs(x - startX) > 6 && ev.cancelable) ev.preventDefault();
   }, { passive: false });
   dock.addEventListener('touchend', (ev) => {
     const t = ev.changedTouches && ev.changedTouches[0];
@@ -776,17 +763,19 @@ function bindDockDrag() {
   });
   dock.addEventListener('touchcancel', () => end(startX, true));
 
-  // 鼠标拖拽（桌面调试）
   dock.addEventListener('pointerdown', (ev) => {
     if (ev.pointerType === 'touch') return;
-    begin(ev.clientX);
+    dragging = true; startX = ev.clientX;
+    dock.classList.add('is-dragging');
     try { dock.setPointerCapture(ev.pointerId); } catch (e) {}
   });
-  dock.addEventListener('pointermove', (ev) => { if (ev.pointerType !== 'touch') move(ev.clientX, ev); });
+  dock.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType === 'touch' || !dragging) return;
+    highlight(nearestIndex(ev.clientX));
+  });
   dock.addEventListener('pointerup', (ev) => { if (ev.pointerType !== 'touch') end(ev.clientX, false); });
   dock.addEventListener('pointercancel', (ev) => { if (ev.pointerType !== 'touch') end(startX, true); });
 
-  // 点击切换：直接跳转（水珠由导航后的重新渲染接管）
   dock.addEventListener('click', (ev) => {
     const a = ev.target.closest('.dock-item');
     if (!a) return;
