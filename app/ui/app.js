@@ -173,7 +173,7 @@ function providerAccent(p) {
 function providerLogo(p) {
   const src = {
     quark: '/img/quark.svg', baidu: '/img/baidu.png', baidu_fnos: '/img/baidu.png',
-    pan123: '/img/pan123.svg', webdav: '/img/webdav.svg',
+    pan123: '/img/pan123.png', webdav: '/img/webdav.svg',
   }[p];
   if (!src) return `<span class="logo-fallback">${providerLetter(p)}</span>`;
   return `<img class="logo-img" src="${src}" alt="" loading="lazy">`;
@@ -1261,6 +1261,36 @@ function openUiSettingsModal() {
   });
 }
 
+function openPasswordModal() {
+  openModal({
+    title: '修改密码', sub: state.me ? state.me.username : '',
+    body: `<form id="password-form" class="stack" style="gap:12px">
+      <div class="field"><label>原密码</label><input class="input" type="password" name="old_password" autocomplete="current-password" required></div>
+      <div class="field"><label>新密码</label><input class="input" type="password" name="new_password" autocomplete="new-password" minlength="6" required></div>
+      <div class="field"><label>确认新密码</label><input class="input" type="password" name="confirm" autocomplete="new-password" required></div>
+    </form>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="pw-save">${icon('check')}保存新密码</button>`,
+    onMount(root) {
+      root.querySelector('#password-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        if (f.get('new_password') !== f.get('confirm')) { toast('两次输入的新密码不一致', 'error'); return; }
+        const btn = root.querySelector('#pw-save');
+        btn.dataset.loading = 'true';
+        try {
+          await api('/api/auth/password', { method: 'POST', body: {
+            old_password: f.get('old_password'), new_password: f.get('new_password'),
+          }});
+          toast('密码已更新', 'success');
+          e.target.reset();
+          closeModal();
+        } catch (ex) { toast(ex.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
 function renderAccount() {
   const me = state.me;
   const u = state.usage || {};
@@ -1283,6 +1313,7 @@ function renderAccount() {
     const [label, sub, icn] = meta[n.route];
     moreLinks.push({ route: n.route, label, sub, icon: icn });
   });
+  moreLinks.push({ act: 'password-modal', label: '修改密码', sub: '更改登录密码', icon: 'key' });
   moreLinks.push({ act: 'ui-settings', label: '界面与底栏', sub: '玻璃特效 · 底栏项目', icon: 'settings' });
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">ACCOUNT</div><h1 class="page-title">账户</h1><div class="page-desc">查看配额、修改密码，或切换界面主题。</div></div></div>
@@ -1311,24 +1342,8 @@ function renderAccount() {
     <div class="acct-links">
       ${moreLinks.map((l) => `<a class="card acct-link" ${l.act ? `data-act="${l.act}" href="#"` : `href="#/${l.route}"`}>${icon(l.icon)}<div><b>${l.label}</b><small>${l.sub}</small></div></a>`).join('')}
     </div>
-    <div class="grid g2 mt16">
-      <div class="card">
-        <div class="card-head"><div class="section-title">${icon('key')}修改密码</div></div>
-        <div class="card-body">
-          <button class="btn" data-act="password-show" id="password-show-btn">${icon('edit')}修改密码</button>
-          <form id="password-form" class="stack" style="gap:12px;display:none">
-            <div class="field"><label>原密码</label><input class="input" type="password" name="old_password" autocomplete="current-password" required></div>
-            <div class="field"><label>新密码</label><input class="input" type="password" name="new_password" autocomplete="new-password" minlength="6" required></div>
-            <div class="field"><label>确认新密码</label><input class="input" type="password" name="confirm" autocomplete="new-password" required></div>
-            <div class="row" style="gap:8px">
-              <button class="btn btn-primary" type="submit">${icon('check')}保存新密码</button>
-              <button class="btn btn-ghost" type="button" data-act="password-cancel">取消</button>
-            </div>
-          </form>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-head"><div class="section-title">${icon('settings')}偏好</div></div>
+    <div class="card mt16">
+      <div class="card-head"><div class="section-title">${icon('settings')}偏好</div></div>
         <div class="card-body">
           <div class="switch-row"><div><div class="sr-title">深色 / 浅色主题</div><div class="sr-desc">跟随系统或手动切换，设置会保存在本机。</div></div><button class="btn btn-sm" data-act="theme"><span data-theme-icon></span><span class="btn-label">切换主题</span></button></div>
           <div class="switch-row"><div><div class="sr-title">退出登录</div><div class="sr-desc">退出后需要重新输入账号密码。</div></div><button class="btn btn-sm btn-danger" data-act="logout">${icon('logout')}退出</button></div>
@@ -1336,37 +1351,6 @@ function renderAccount() {
         </div>
       </div>
     </div>`;
-  const navBox = $('#ui-nav-box');
-  if (navBox) {
-    const syncCount = () => {
-      const boxes = Array.from(navBox.querySelectorAll('input[data-ui-nav]'));
-      const checked = boxes.filter((x) => x.checked).length;
-      const label = $('#ui-nav-count');
-      if (label) label.textContent = `已选 ${checked} / 6`;
-      boxes.forEach((x) => { x.disabled = !x.checked && checked >= 6; });
-    };
-    navBox.addEventListener('change', syncCount);
-    syncCount();
-  }
-  $('#password-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    if (f.get('new_password') !== f.get('confirm')) { toast('两次输入的新密码不一致', 'error'); return; }
-    const btn = e.target.querySelector('button[type=submit]');
-    btn.dataset.loading = 'true';
-    try {
-      await api('/api/auth/password', { method: 'POST', body: {
-        old_password: f.get('old_password'), new_password: f.get('new_password'),
-      }});
-      toast('密码已更新', 'success');
-      e.target.reset();
-      const form = e.target;
-      form.style.display = 'none';
-      const showBtn = $('#password-show-btn');
-      if (showBtn) showBtn.style.display = '';
-    } catch (ex) { toast(ex.message, 'error'); }
-    finally { btn.dataset.loading = 'false'; }
-  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -2869,29 +2853,15 @@ document.addEventListener('click', async (e) => {
     openUiSettingsModal();
     return;
   }
+  if (e.target.closest('[data-act="password-modal"]')) {
+    e.preventDefault();
+    openPasswordModal();
+    return;
+  }
   const verifyEmail = e.target.closest('[data-act="verify-email"]');
   if (verifyEmail) {
     e.preventDefault();
     openVerifyEmailModal();
-    return;
-  }
-  const pwShow = e.target.closest('[data-act="password-show"]');
-  if (pwShow) {
-    e.preventDefault();
-    const form = $('#password-form');
-    if (form) form.style.display = '';
-    pwShow.style.display = 'none';
-    const first = form && form.querySelector('input');
-    if (first) first.focus();
-    return;
-  }
-  const pwCancel = e.target.closest('[data-act="password-cancel"]');
-  if (pwCancel) {
-    e.preventDefault();
-    const form = $('#password-form');
-    if (form) { form.style.display = 'none'; form.reset(); }
-    const showBtn = $('#password-show-btn');
-    if (showBtn) showBtn.style.display = '';
     return;
   }
   const annCenter = e.target.closest('[data-act="ann-center"]');
