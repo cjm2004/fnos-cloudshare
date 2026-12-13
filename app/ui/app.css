@@ -1207,6 +1207,8 @@ body.glass-off .fab-submit { background: linear-gradient(150deg,#5eead4,#14b8a6)
 body.glass-off .fab-submit::after { display: none !important; }
 
 /* 网盘 logo 图标（替代首字头像） */
+.sc-logo { width: 28px; height: 28px; border-radius: 8px; flex: none; overflow: hidden; }
+.task-icon.logo { width: 40px; height: 40px; }
 .account-logo.logo, .sc-logo.logo, .task-icon.logo, .pc-logo.logo {
   background: transparent !important; overflow: hidden; padding: 0 !important;
   border-radius: 9px; display: grid; place-items: center;
@@ -1227,3 +1229,17 @@ body.glass-off .fab-submit::after { display: none !important; }
 .dor-btn:disabled { opacity: .35; }
 .dor-del { color: var(--rose); }
 #ui-nav-count { white-space: nowrap; flex: none; }
+
+/* 快速提交弹窗：网盘卡片布局 */
+.sub-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 440px) { .sub-chips { grid-template-columns: 1fr; } }
+.sub-chip { display: flex; align-items: center; gap: 10px; text-align: left; cursor: pointer;
+  padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-strong);
+  background: var(--panel-2); transition: border-color .18s ease, background .18s ease; }
+.sub-chip:hover { border-color: var(--accent); }
+.sub-chip.active { border-color: var(--accent); background: var(--accent-soft); }
+.sc-logo { width: 28px; height: 28px; border-radius: 8px; flex: none; overflow: hidden; }
+.sc-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sc-body b { display: block; font-size: 13px; font-weight: 700; line-height: 1.2; }
+.sc-body small { display: block; font-size: 10.5px; color: var(--muted); line-height: 1.3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

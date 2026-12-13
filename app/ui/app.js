@@ -172,7 +172,7 @@ function providerAccent(p) {
 }
 function providerLogo(p) {
   const src = {
-    quark: '/img/quark.svg', baidu: '/img/baidu.png', baidu_fnos: '/img/baidu.png',
+    quark: '/img/quark.png', baidu: '/img/baidu.png', baidu_fnos: '/img/baidu.png',
     pan123: '/img/pan123.png', webdav: '/img/webdav.svg',
   }[p];
   if (!src) return `<span class="logo-fallback">${providerLetter(p)}</span>`;
@@ -684,6 +684,7 @@ function renderShell() {
       <div class="mobile-top">
         <div class="mobile-brand"><div class="brand-mark">${LOGO_SVG}</div><span>${esc(state.site?.site_name || '云盘共享')}</span></div>
         <div class="mobile-actions">
+          ${me.role === 'admin' ? `<button class="icon-btn" data-act="goto-admin" aria-label="管理后台" title="管理后台">${icon('shield')}</button>` : ''}
           <button class="icon-btn msg-btn" data-act="open-messages" aria-label="站内私信" title="站内私信">${icon('mail')}${
             me.unread_messages ? `<em class="nav-badge">${me.unread_messages}</em>` : ''}</button>
           <button class="icon-btn" data-act="ann-center" aria-label="公告中心" title="公告中心">${icon('bell')}</button>
@@ -1509,6 +1510,26 @@ function renderAccount() {
     checkin: ['签到', '每日领容量', 'calendar'],
     lottery: ['抽奖', '每日一次', 'gift'],
   };
+  // 管理员专属入口（手机端没有侧边栏，必须在这里给出）
+  const ADMIN_META = {
+    admin: ['管理概览', '运行状态 / 任务', 'shield'],
+    accounts: ['网盘账号', '扫码 / Cookie', 'server'],
+    users: ['用户与限额', '配额 / 限速', 'users'],
+    invites: ['邀请码', '生成 / 管理', 'ticket'],
+    'admin-plans': ['套餐管理', '容量 / 价格', 'wallet'],
+    'admin-orders': ['订单审核', '确认到账 / 开通', 'list'],
+    'admin-refunds': ['退款 / 充值', '审批', 'wallet'],
+    'admin-grants': ['赠送券', '容量 / 余额 / 高速', 'ticket'],
+    'admin-announcements': ['公告', '弹窗 / 中心', 'bell'],
+    'admin-payments': ['支付设置', '套餐开关 / 支付', 'creditCard'],
+    'admin-email': ['邮箱登录', 'SMTP / 白名单', 'mail'],
+    'admin-limits': ['限流', '同 IP 限制', 'shield'],
+    'admin-daily': ['签到 / 抽奖', '奖励 / 奖项', 'gift'],
+    'admin-storage': ['存储与默认', '缓存 / 默认额度', 'database'],
+    'admin-tasks': ['任务管理', '全部任务 / 重试', 'list'],
+    settings: ['站点设置', '名称 / 注册 / 公告', 'settings'],
+    logs: ['操作日志', '登录 / 管理记录', 'log'],
+  };
   const moreLinks = [];
   navItems().forEach((n) => {
     if (skip.has(n.route) || !meta[n.route]) return;
@@ -1517,6 +1538,12 @@ function renderAccount() {
     const [label, sub, icn] = meta[n.route];
     moreLinks.push({ route: n.route, label, sub, icon: icn });
   });
+  // 管理员：把侧边栏里所有管理页搬进「更多功能」
+  if (me.role === 'admin') {
+    Object.entries(ADMIN_META).forEach(([route, [label, sub, icn]]) => {
+      moreLinks.push({ route, label, sub, icon: icn, admin: true });
+    });
+  }
   moreLinks.push({ act: 'password-modal', label: '修改密码', sub: '更改登录密码', icon: 'key' });
   moreLinks.push({ act: 'ui-settings', label: '界面与底栏', sub: '玻璃特效 · 底栏项目', icon: 'settings' });
   $('#view').innerHTML = `
@@ -1544,8 +1571,14 @@ function renderAccount() {
     <div class="section-head mt28"><div class="section-title">${icon('grid')}更多功能</div>
       <span class="tiny muted">手机端底栏只保留最常用的 4 个入口，其余都在这里</span></div>
     <div class="acct-links">
-      ${moreLinks.map((l) => `<a class="card acct-link" ${l.act ? `data-act="${l.act}" href="#"` : `href="#/${l.route}"`}>${icon(l.icon)}<div><b>${l.label}</b><small>${l.sub}</small></div></a>`).join('')}
+      ${moreLinks.filter((l) => !l.admin).map((l) => `<a class="card acct-link" ${l.act ? `data-act="${l.act}" href="#"` : `href="#/${l.route}"`}>${icon(l.icon)}<div><b>${l.label}</b><small>${l.sub}</small></div></a>`).join('')}
     </div>
+    ${me.role === 'admin' ? `
+      <div class="section-head mt28"><div class="section-title">${icon('shield')}管理后台</div>
+        <span class="tiny muted">管理员专属</span></div>
+      <div class="acct-links">
+        ${moreLinks.filter((l) => l.admin).map((l) => `<a class="card acct-link" href="#/${l.route}">${icon(l.icon)}<div><b>${l.label}</b><small>${l.sub}</small></div></a>`).join('')}
+      </div>` : ''}
     <div class="card mt16">
       <div class="card-head"><div class="section-title">${icon('settings')}偏好</div></div>
         <div class="card-body">
@@ -3046,6 +3079,11 @@ document.addEventListener('click', async (e) => {
       toast('奖项已保存', 'success');
       renderAdminDaily();
     } catch (e) { toast(e.message, 'error'); }
+    return;
+  }
+  if (e.target.closest('[data-act="goto-admin"]')) {
+    e.preventDefault();
+    location.hash = '#/admin';
     return;
   }
   if (e.target.closest('[data-act="open-messages"]')) {
