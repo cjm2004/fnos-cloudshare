@@ -792,11 +792,11 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   }
   /* 真折射：SDF 位移图 → feDisplacementMap（酷安液态玻璃核心） */
   html.lens-ready .mobile-nav {
-    -webkit-backdrop-filter: saturate(1.5) blur(8px) url(#cs-dock-lens) !important;
-    backdrop-filter: saturate(1.5) blur(8px) url(#cs-dock-lens) !important;
+    -webkit-backdrop-filter: saturate(1.4) blur(4px) url(#cs-dock-lens) !important;
+    backdrop-filter: saturate(1.4) blur(4px) url(#cs-dock-lens) !important;
   }
   /* 折射不支持时静默降级为纯 blur */
-  [data-theme="light"] .mobile-nav { background: rgba(236,236,240,0.34); border-color: rgba(255,255,255,0.10); }
+  [data-theme="light"] .mobile-nav { background: rgba(245,245,248,0.52); border-color: rgba(255,255,255,0.12); }
   .page-title { font-size: 23px; }
   .quota-card { flex-direction: column; align-items: flex-start; gap: 16px; }
   .quota-card { flex-direction: row; align-items: center; gap: 16px; padding: 18px; }
@@ -1082,22 +1082,25 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 /* ================= 底栏：玻璃胶囊 + 液态高亮 ================= */
 .mobile-nav { gap: 2px; padding: 6px; border-radius: 999px; }
 
-/* 液态水珠（酷安 nav-cap-ind：白 18% 药丸 + 内高光 + 内描边，不加外投影） */
+/* 液态水珠＝一层浮在文字之上的透镜：backdrop-filter 折射它背后的文字 */
 .mobile-nav .dock-glow {
-  position: absolute; top: 5px; bottom: 5px; left: 0; width: 48px;
-  border-radius: 999px; pointer-events: none; z-index: 0;
+  position: absolute; top: 5px; bottom: 5px; left: 0; width: 72px;
+  border-radius: 999px; pointer-events: none;
+  z-index: 3;                      /* 高于 .dock-item(1)，才能折射文字 */
   transform: translate3d(0, 0, 0) translateX(-50%);
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.13);
+  -webkit-backdrop-filter: url(#cs-ind-lens);
+  backdrop-filter: url(#cs-ind-lens);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.16);
-  will-change: transform, width;
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  will-change: transform;
 }
 [data-theme="light"] .mobile-nav .dock-glow {
-  background: rgba(0, 0, 0, 0.10);
+  background: rgba(255, 255, 255, 0.20);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+    inset 0 0 0 1px rgba(0, 0, 0, 0.05);
 }
 body.glass-off .mobile-nav .dock-glow {
   background: var(--accent-soft); box-shadow: none;
@@ -1129,40 +1132,53 @@ body.glass-off .mobile-nav .dock-glow {
 
 /* ---- 顶栏玻璃（酷安 16.7.4 液态玻璃参数） ---- */
 .mobile-top {
-  background: rgba(18, 18, 18, 0.40) !important;
-  -webkit-backdrop-filter: saturate(1.5) blur(8px) !important;
-  backdrop-filter: saturate(1.5) blur(8px) !important;
+  background: rgba(18, 18, 18, 0.52) !important;
+  -webkit-backdrop-filter: saturate(1.4) blur(4px) !important;
+  backdrop-filter: saturate(1.4) blur(4px) !important;
   border: 1px solid rgba(255, 255, 255, 0.10) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
   isolation: isolate;
 }
 [data-theme="light"] .mobile-top {
-  background: rgba(236, 236, 240, 0.34) !important;
-  border-color: rgba(255, 255, 255, 0.10) !important;
+  background: rgba(245, 245, 248, 0.52) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5) !important;
 }
 
-/* ---- 悬浮按钮玻璃 ---- */
+/* ---- 悬浮按钮（液态玻璃 + 定位） ---- */
 .fab-submit {
-  background:
-    radial-gradient(120% 100% at 28% 14%, rgba(255,255,255,.92) 0%, rgba(150,248,232,.72) 26%, rgba(45,212,191,.55) 58%, rgba(13,148,136,.5) 100%),
-    rgba(20,184,166,.35) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(200%) brightness(1.1) !important;
-  backdrop-filter: blur(18px) saturate(200%) brightness(1.1) !important;
-  border: 1px solid rgba(255,255,255,.55) !important;
+  position: fixed; right: 22px; bottom: 26px; z-index: 90;
+  width: 58px; height: 58px; border-radius: 50%;
+  cursor: pointer; display: grid; place-items: center; color: #fff;
+  overflow: visible; padding: 0;
+  background: rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: blur(4px) saturate(1.6) url(#cs-fab-lens);
+  backdrop-filter: blur(4px) saturate(1.6) url(#cs-fab-lens);
+  border: 1px solid rgba(255, 255, 255, 0.45);
   box-shadow:
-    0 18px 36px -14px rgba(13,148,136,.55),
-    0 2px 8px rgba(13,148,136,.22),
-    inset 0 2px 6px rgba(255,255,255,.75),
-    inset 0 -6px 14px -8px rgba(13,148,136,.65) !important;
-  transition: transform .18s cubic-bezier(.32,1.3,.6,1), box-shadow .2s ease !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -6px 14px -8px rgba(13, 148, 136, 0.45),
+    0 10px 26px -12px rgba(13, 148, 136, 0.5);
+  transition: transform .18s cubic-bezier(.32,1.3,.6,1), background .2s ease;
 }
+/* 青绿染色（很淡，保留玻璃透明感） */
+.fab-submit::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; z-index: -1;
+  background: radial-gradient(120% 120% at 32% 16%,
+    rgba(94,234,212,.30) 0%, rgba(20,184,166,.22) 55%, rgba(13,148,136,.16) 100%);
+}
+.fab-submit svg { width: 26px; height: 26px; stroke-width: 2.6;
+  filter: drop-shadow(0 1px 2px rgba(13,148,136,.4)); }
 .fab-submit::before {
-  content: ''; position: absolute; inset: 2px; border-radius: 50%; pointer-events: none;
-  background: linear-gradient(150deg, rgba(255,255,255,.55) 0%, rgba(255,255,255,0) 42%);
+  content: ''; position: absolute; inset: 3px; border-radius: 50%; pointer-events: none;
+  background: linear-gradient(150deg, rgba(255,255,255,.5) 0%, rgba(255,255,255,0) 45%);
   mix-blend-mode: screen;
 }
-.fab-submit:active { transform: scale(.9) !important; }
+.fab-submit:active { transform: scale(.9); }
+/* 手机/窄屏：抬到底栏上方，避免遮挡 */
+@media (max-width: 1080px) {
+  .fab-submit { right: 18px; bottom: calc(88px + env(safe-area-inset-bottom)); }
+}
 
 /* ---- 点击缩放（底栏项 / 顶栏图标） ---- */
 .mobile-nav .dock-item:active { transform: scale(.92); }
@@ -1182,7 +1198,9 @@ body.glass-off .fab-submit::before { display: none !important; }
 body.glass-off .mobile-nav { background: var(--panel) !important; box-shadow: 0 8px 20px -16px rgba(0,0,0,.4) !important; }
 body.glass-off .mobile-top { background: var(--panel) !important; box-shadow: none !important; }
 body.glass-off .fab-submit { background: linear-gradient(150deg,#5eead4,#14b8a6) !important;
+  border-color: transparent !important;
   box-shadow: 0 10px 22px -10px rgba(20,184,166,.55) !important; }
+body.glass-off .fab-submit::after { display: none !important; }
 
 /* 网盘 logo 图标（替代首字头像） */
 .account-logo.logo, .sc-logo.logo, .task-icon.logo, .pc-logo.logo {

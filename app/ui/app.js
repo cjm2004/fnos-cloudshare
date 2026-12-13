@@ -715,7 +715,7 @@ function renderShell() {
    ═══════════════════════════════════════════════════════════════════ */
 function initLiquidGlass() {
   const SPAN = 48;
-  const PANEL = { refractionHeight: 24, refractionAmount: 24, depthEffect: 1 };
+  const PANEL = { refractionHeight: 20, refractionAmount: 12, depthEffect: 1, magnify: 0 };
 
   function sdRoundedRect(x, y, hw, hh, r) {
     const cx = Math.abs(x) - (hw - r);
@@ -760,6 +760,15 @@ function initLiquidGlass() {
         const i = (py * canvas.width + px) * 4;
         let sd = sdRoundedRect(x, y, hw, hh, radius);
         let dx = 0, dy = 0;
+        // 放大镜：整块径向向内位移（越靠中心越强），让透过它的文字放大变形
+        if (p.magnify) {
+          const nx = x / hw, ny = y / hh;
+          const rr = Math.hypot(nx, ny);
+          const fall = Math.max(0, 1 - rr * rr);      // 中心 1 → 边缘 0
+          const k = p.magnify * fall;
+          dx += -x * k;
+          dy += -y * k;
+        }
         if (-sd < p.refractionHeight) {
           if (sd > 0) sd = 0;
           const t = -sd / p.refractionHeight;
@@ -796,8 +805,9 @@ function initLiquidGlass() {
     return svg;
   }
 
-  function upsert(id, rect) {
-    const mapUrl = buildMap(rect.width, rect.height, rect.radius, PANEL);
+  function upsert(id, rect, params) {
+    const prm = params || PANEL;
+    const mapUrl = buildMap(rect.width, rect.height, rect.radius, prm);
     if (!mapUrl) return false;
     const svg = ensureSvg();
     let filter = svg.querySelector(`filter[id="${id}"]`);
@@ -817,7 +827,12 @@ function initLiquidGlass() {
       feDisp.setAttribute('scale', String(SPAN));
       feDisp.setAttribute('xChannelSelector', 'R');
       feDisp.setAttribute('yChannelSelector', 'G');
-      filter.append(feImage, feDisp);
+      feDisp.setAttribute('result', 'warped');
+      // 0.4px 轻微平滑：消除位移采样在边缘的硬 clamp 拖影
+      const feSmooth = document.createElementNS(NS, 'feGaussianBlur');
+      feSmooth.setAttribute('in', 'warped');
+      feSmooth.setAttribute('stdDeviation', '0.4');
+      filter.append(feImage, feDisp, feSmooth);
       svg.appendChild(filter);
     } else {
       const feImage = filter.querySelector('feImage');
@@ -835,10 +850,33 @@ function initLiquidGlass() {
     if (!dock) return;
     const r = dock.getBoundingClientRect();
     if (r.width < 10 || r.height < 10) return;
+
+    // 面板：lens(24dp, 24dp, depth=1)
     const ok = upsert('cs-dock-lens', {
-      width: Math.round(r.width), height: Math.round(r.height),
-      radius: r.height / 2,
-    });
+      width: Math.round(r.width), height: Math.round(r.height), radius: r.height / 2,
+    }, PANEL);
+
+    // 水珠：lens(10dp, 14dp) —— 只做轻微边缘折射，中间保持清晰
+    const drop = document.getElementById('dock-glow');
+    if (drop) {
+      const dr = drop.getBoundingClientRect();
+      if (dr.width > 8 && dr.height > 8) {
+        upsert('cs-ind-lens', {
+          width: Math.round(dr.width), height: Math.round(dr.height), radius: dr.height / 2,
+        }, { refractionHeight: 7, refractionAmount: 6, depthEffect: 0, magnify: 0.07 });
+      }
+    }
+
+    // 悬浮按钮：圆形透镜，轻折射
+    const fab = document.querySelector('.fab-submit');
+    if (fab) {
+      const fr = fab.getBoundingClientRect();
+      if (fr.width > 8) {
+        upsert('cs-fab-lens', {
+          width: Math.round(fr.width), height: Math.round(fr.height), radius: fr.width / 2,
+        }, { refractionHeight: 10, refractionAmount: 7, depthEffect: 1, magnify: 0.06 });
+      }
+    }
     document.documentElement.classList.toggle('lens-ready', ok);
   }
 
@@ -846,7 +884,10 @@ function initLiquidGlass() {
     const ro = new ResizeObserver(() => measure());
     const dock = document.getElementById('mobile-dock');
     if (dock) ro.observe(dock);
-    else ro.observe(document.body);
+    const drop = document.getElementById('dock-glow');
+    if (drop) ro.observe(drop);
+    const fab = document.querySelector('.fab-submit');
+    if (fab) ro.observe(fab);
   }
   requestAnimationFrame(measure);
   setTimeout(measure, 80);
@@ -867,13 +908,11 @@ function bindDockDrag() {
     const r = el.getBoundingClientRect();
     return r.left + r.width / 2 - d.left;
   };
-  const widthOf = (el) => Math.max(44, Math.round(el.getBoundingClientRect().width - 8));
+  // 水珠宽度固定 72px，与项目宽度解耦（酷安指示器宽度恒定）
 
   const startEl = dock.querySelector('.dock-item.active') || items[0];
   let curX = centerOf(startEl);
-  let curW = widthOf(startEl);
   let tgtX = curX;
-  let tgtW = curW;
   let raf = 0;
   let vx = 0;
   let dragging = false;
@@ -883,18 +922,15 @@ function bindDockDrag() {
   const paint = () => {
     // 速度越大，横向拉伸、纵向压扁，像液体被推着走
     const k = Math.min(0.16, Math.abs(vx) / 26);
-    drop.style.width = `${curW}px`;
     drop.style.transform =
       `translate3d(${curX}px, 0, 0) translateX(-50%) scale(${(1 + k).toFixed(3)}, ${(1 - k * 0.55).toFixed(3)})`;
   };
   const tick = () => {
     const dx = tgtX - curX;
-    const dw = tgtW - curW;
     curX += dx * 0.3;
-    curW += dw * 0.3;
     vx = vx * 0.72 + dx * 0.28;
-    if (Math.abs(dx) < 0.4 && Math.abs(dw) < 0.4) {
-      curX = tgtX; curW = tgtW; vx = 0;
+    if (Math.abs(dx) < 0.4) {
+      curX = tgtX; vx = 0;
       paint();
       raf = 0;
       return;
@@ -906,6 +942,21 @@ function bindDockDrag() {
 
   paint();
   kick();
+
+  // 标签展开/收起会改变项目宽度 → 中心随之移动；动画结束后重新对齐
+  const recenter = () => {
+    const el = dock.querySelector('.dock-item.active') || items[0];
+    if (!el) return;
+    curX = tgtX = centerOf(el);
+    paint();
+    initLiquidGlass();
+  };
+  setTimeout(recenter, 60);
+  setTimeout(recenter, 420);   // 展开过渡 400ms 结束后
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => recenter());
+    items.forEach((el) => ro.observe(el));
+  }
 
   const nearestIndex = (clientX) => {
     let best = 0;
@@ -924,7 +975,7 @@ function bindDockDrag() {
   };
   const follow = (clientX) => {
     const d = dock.getBoundingClientRect();
-    const half = curW / 2;
+    const half = 36;
     // 水珠中心贴着手指走，边界内收，不做“磁性吸附”
     tgtX = Math.min(Math.max(clientX - d.left, half + 4), d.width - half - 4);
     kick();
@@ -938,7 +989,6 @@ function bindDockDrag() {
     const target = items[Math.max(0, Math.min(items.length - 1, idx))];
     if (target) {
       tgtX = centerOf(target);
-      tgtW = widthOf(target);
       kick();
       const route = target.dataset.dockRoute;
       if (!canceled && route && route !== state.route) location.hash = '#/' + route;
@@ -991,7 +1041,6 @@ function bindDockDrag() {
   window.addEventListener('resize', () => {
     const el = dock.querySelector('.dock-item.active') || items[0];
     curX = tgtX = centerOf(el);
-    curW = tgtW = widthOf(el);
     paint();
   });
 }
