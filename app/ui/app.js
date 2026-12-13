@@ -732,6 +732,7 @@ function bindDockDrag() {
   let dragging = false;
   let hoverIndex = items.indexOf(startEl);
 
+  const EASE_SPRING = 'cubic-bezier(0.34, 1.3, 0.64, 1)';
   const paint = () => {
     // 速度越大，横向拉伸、纵向压扁，像液体被推着走
     const k = Math.min(0.16, Math.abs(vx) / 26);
@@ -1124,6 +1125,7 @@ async function renderFiles() {
       <div class="search-box" style="width:min(280px,100%)">${icon('search')}<input class="input" id="file-search" placeholder="搜索标题…" value="${esc(state.filesQuery)}"></div>
     </div>
     <div id="file-list"></div>`;
+  const EASE_SPRING = 'cubic-bezier(0.34, 1.3, 0.64, 1)';
   const paint = () => {
     const tasks = state.filesTasks || [];
     const q = state.filesQuery.trim().toLowerCase();
@@ -1943,7 +1945,8 @@ function openAccountModal(account = null) {
     body, wide: true,
     foot: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="acc-save">${icon('check')}<span class="btn-label">${isEdit ? '保存' : '添加并测试'}</span></button>`,
     onMount(root) {
-      const paint = () => {
+      const EASE_SPRING = 'cubic-bezier(0.34, 1.3, 0.64, 1)';
+  const paint = () => {
         const box = root.querySelector('#acc-config');
         if (type === 'webdav') {
           const ed = account?.editable || {};
