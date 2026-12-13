@@ -704,7 +704,154 @@ function renderShell() {
     </nav>`;
   applyTheme(state.theme);
   bindDockDrag();
+  initLiquidGlass();
   router();
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   液态玻璃真折射（酷安 16.7.4 → Kyant0/AndroidLiquidGlass，Apache-2.0）
+   Web 等效通道：SDF 位移图 → feImage + feDisplacementMap → backdrop-filter
+   参数逐值对齐：面板 lens(24dp, 24dp, depth=1)；feDisplacementMap scale=48
+   ═══════════════════════════════════════════════════════════════════ */
+function initLiquidGlass() {
+  const SPAN = 48;
+  const PANEL = { refractionHeight: 24, refractionAmount: 24, depthEffect: 1 };
+
+  function sdRoundedRect(x, y, hw, hh, r) {
+    const cx = Math.abs(x) - (hw - r);
+    const cy = Math.abs(y) - (hh - r);
+    return Math.hypot(Math.max(cx, 0), Math.max(cy, 0)) - r + Math.min(Math.max(cx, cy), 0);
+  }
+  function gradSdRoundedRect(x, y, hw, hh, r) {
+    const cx = Math.abs(x) - (hw - r);
+    const cy = Math.abs(y) - (hh - r);
+    if (cx >= 0 || cy >= 0) {
+      const mx = Math.max(cx, 0), my = Math.max(cy, 0);
+      const len = Math.hypot(mx, my);
+      if (len === 0) return [0, 0];
+      return [Math.sign(x) * (mx / len), Math.sign(y) * (my / len)];
+    }
+    const gx = cx >= cy ? 1 : 0;
+    return [Math.sign(x) * gx, Math.sign(y) * (1 - gx)];
+  }
+  function circleMap(x) {
+    const c = Math.min(Math.max(x, 0), 1);
+    return 1 - Math.sqrt(Math.max(0, 1 - c * c));
+  }
+  function encode(d, span) {
+    return Math.round(Math.min(255, Math.max(0, 128 + (d / span) * 255)));
+  }
+
+  function buildMap(W, H, radius, p) {
+    const canvas = document.createElement('canvas');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.round(W * dpr));
+    canvas.height = Math.max(1, Math.round(H * dpr));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    const img = ctx.createImageData(canvas.width, canvas.height);
+    const data = img.data;
+    const hw = W / 2, hh = H / 2;
+    const gradRadius = Math.min(radius * 1.5, Math.min(hw, hh));
+    for (let py = 0; py < canvas.height; py++) {
+      const y = (py + 0.5) / dpr - hh;
+      for (let px = 0; px < canvas.width; px++) {
+        const x = (px + 0.5) / dpr - hw;
+        const i = (py * canvas.width + px) * 4;
+        let sd = sdRoundedRect(x, y, hw, hh, radius);
+        let dx = 0, dy = 0;
+        if (-sd < p.refractionHeight) {
+          if (sd > 0) sd = 0;
+          const t = -sd / p.refractionHeight;
+          const amount = circleMap(1 - t) * p.refractionAmount;
+          const [gx, gy] = gradSdRoundedRect(x, y, hw, hh, gradRadius);
+          let nx = gx, ny = gy;
+          if (p.depthEffect !== 0) {
+            const len = Math.hypot(x, y);
+            if (len > 0) { nx += p.depthEffect * (x / len); ny += p.depthEffect * (y / len); }
+          }
+          const nl = Math.hypot(nx, ny);
+          if (nl > 0) { dx = -amount * (nx / nl); dy = -amount * (ny / nl); }
+        }
+        data[i] = encode(dx, SPAN);
+        data[i + 1] = encode(dy, SPAN);
+        data[i + 2] = 128;
+        data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas.toDataURL('image/png');
+  }
+
+  function ensureSvg() {
+    let svg = document.getElementById('cs-lens-filters');
+    if (svg) return svg;
+    svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('id', 'cs-lens-filters');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '0');
+    svg.setAttribute('height', '0');
+    svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;inset:0;';
+    document.body.appendChild(svg);
+    return svg;
+  }
+
+  function upsert(id, rect) {
+    const mapUrl = buildMap(rect.width, rect.height, rect.radius, PANEL);
+    if (!mapUrl) return false;
+    const svg = ensureSvg();
+    let filter = svg.querySelector(`filter[id="${id}"]`);
+    if (!filter) {
+      const NS = 'http://www.w3.org/2000/svg';
+      filter = document.createElementNS(NS, 'filter');
+      filter.setAttribute('id', id);
+      filter.setAttribute('filterUnits', 'userSpaceOnUse');
+      filter.setAttribute('color-interpolation-filters', 'sRGB');
+      const feImage = document.createElementNS(NS, 'feImage');
+      feImage.setAttribute('preserveAspectRatio', 'none');
+      feImage.setAttribute('result', 'disp');
+      feImage.setAttribute('href', mapUrl);
+      const feDisp = document.createElementNS(NS, 'feDisplacementMap');
+      feDisp.setAttribute('in', 'SourceGraphic');
+      feDisp.setAttribute('in2', 'disp');
+      feDisp.setAttribute('scale', String(SPAN));
+      feDisp.setAttribute('xChannelSelector', 'R');
+      feDisp.setAttribute('yChannelSelector', 'G');
+      filter.append(feImage, feDisp);
+      svg.appendChild(filter);
+    } else {
+      const feImage = filter.querySelector('feImage');
+      if (feImage) feImage.setAttribute('href', mapUrl);
+    }
+    filter.setAttribute('x', '0');
+    filter.setAttribute('y', '0');
+    filter.setAttribute('width', String(rect.width));
+    filter.setAttribute('height', String(rect.height));
+    return true;
+  }
+
+  function measure() {
+    const dock = document.getElementById('mobile-dock');
+    if (!dock) return;
+    const r = dock.getBoundingClientRect();
+    if (r.width < 10 || r.height < 10) return;
+    const ok = upsert('cs-dock-lens', {
+      width: Math.round(r.width), height: Math.round(r.height),
+      radius: r.height / 2,
+    });
+    document.documentElement.classList.toggle('lens-ready', ok);
+  }
+
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => measure());
+    const dock = document.getElementById('mobile-dock');
+    if (dock) ro.observe(dock);
+    else ro.observe(document.body);
+  }
+  requestAnimationFrame(measure);
+  setTimeout(measure, 80);
+  setTimeout(measure, 400);
+  window.addEventListener('resize', measure);
 }
 
 /* 底栏：高亮水珠连续跟手（缓动插值 + 拉伸），松手弹到最近的一项 */
@@ -738,7 +885,7 @@ function bindDockDrag() {
     const k = Math.min(0.16, Math.abs(vx) / 26);
     drop.style.width = `${curW}px`;
     drop.style.transform =
-      `translate3d(${curX}px, -50%, 0) translateX(-50%) scale(${(1 + k).toFixed(3)}, ${(1 - k * 0.55).toFixed(3)})`;
+      `translate3d(${curX}px, 0, 0) translateX(-50%) scale(${(1 + k).toFixed(3)}, ${(1 - k * 0.55).toFixed(3)})`;
   };
   const tick = () => {
     const dx = tgtX - curX;

@@ -790,6 +790,12 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     justify-content: space-around; align-items: center; overflow: visible;
     touch-action: none; isolation: isolate;
   }
+  /* 真折射：SDF 位移图 → feDisplacementMap（酷安液态玻璃核心） */
+  html.lens-ready .mobile-nav {
+    -webkit-backdrop-filter: saturate(1.5) blur(8px) url(#cs-dock-lens) !important;
+    backdrop-filter: saturate(1.5) blur(8px) url(#cs-dock-lens) !important;
+  }
+  /* 折射不支持时静默降级为纯 blur */
   [data-theme="light"] .mobile-nav { background: rgba(236,236,240,0.34); border-color: rgba(255,255,255,0.10); }
   .page-title { font-size: 23px; }
   .quota-card { flex-direction: column; align-items: flex-start; gap: 16px; }
