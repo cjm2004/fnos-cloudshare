@@ -805,9 +805,20 @@ function initLiquidGlass() {
     return svg;
   }
 
+  const mapCache = new Map();
   function upsert(id, rect, params) {
     const prm = params || PANEL;
-    const mapUrl = buildMap(rect.width, rect.height, rect.radius, prm);
+    const key = `${rect.width}x${rect.height}r${Math.round(rect.radius)}` +
+                `h${prm.refractionHeight}a${prm.refractionAmount}m${prm.magnify || 0}d${prm.depthEffect}`;
+    let mapUrl = mapCache.get(key);
+    if (!mapUrl) {
+      mapUrl = buildMap(rect.width, rect.height, rect.radius, prm);
+      if (mapUrl) {
+        mapCache.set(key, mapUrl);
+        if (mapCache.size > 24) mapCache.delete(mapCache.keys().next().value);
+      }
+    }
+    if (!mapUrl) return false;
     if (!mapUrl) return false;
     const svg = ensureSvg();
     let filter = svg.querySelector(`filter[id="${id}"]`);
@@ -828,11 +839,8 @@ function initLiquidGlass() {
       feDisp.setAttribute('xChannelSelector', 'R');
       feDisp.setAttribute('yChannelSelector', 'G');
       feDisp.setAttribute('result', 'warped');
-      // 0.4px 轻微平滑：消除位移采样在边缘的硬 clamp 拖影
-      const feSmooth = document.createElementNS(NS, 'feGaussianBlur');
-      feSmooth.setAttribute('in', 'warped');
-      feSmooth.setAttribute('stdDeviation', '0.4');
-      filter.append(feImage, feDisp, feSmooth);
+      // 不接 feGaussianBlur：位移不是模糊，加水珠背后文字会糊
+      filter.append(feImage, feDisp);
       svg.appendChild(filter);
     } else {
       const feImage = filter.querySelector('feImage');
@@ -867,21 +875,16 @@ function initLiquidGlass() {
       }
     }
 
-    // 悬浮按钮：圆形透镜，轻折射
-    const fab = document.querySelector('.fab-submit');
-    if (fab) {
-      const fr = fab.getBoundingClientRect();
-      if (fr.width > 8) {
-        upsert('cs-fab-lens', {
-          width: Math.round(fr.width), height: Math.round(fr.height), radius: fr.width / 2,
-        }, { refractionHeight: 10, refractionAmount: 7, depthEffect: 1, magnify: 0.06 });
-      }
-    }
     document.documentElement.classList.toggle('lens-ready', ok);
   }
 
+  let measureTimer = 0;
+  const measureDebounced = () => {
+    clearTimeout(measureTimer);
+    measureTimer = setTimeout(measure, 120);
+  };
   if (window.ResizeObserver) {
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => measureDebounced());
     const dock = document.getElementById('mobile-dock');
     if (dock) ro.observe(dock);
     const drop = document.getElementById('dock-glow');
@@ -944,12 +947,15 @@ function bindDockDrag() {
   kick();
 
   // 标签展开/收起会改变项目宽度 → 中心随之移动；动画结束后重新对齐
+  let recenterTimer = 0;
   const recenter = () => {
     const el = dock.querySelector('.dock-item.active') || items[0];
     if (!el) return;
     curX = tgtX = centerOf(el);
     paint();
-    initLiquidGlass();
+    // 位移图只在水珠尺寸变化时重建，这里不碰（之前每帧重建 Canvas 导致卡顿）
+    clearTimeout(recenterTimer);
+    recenterTimer = setTimeout(() => initLiquidGlass(), 420);
   };
   setTimeout(recenter, 60);
   setTimeout(recenter, 420);   // 展开过渡 400ms 结束后

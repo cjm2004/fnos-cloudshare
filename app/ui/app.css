@@ -1089,6 +1089,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   z-index: 3;                      /* 高于 .dock-item(1)，才能折射文字 */
   transform: translate3d(0, 0, 0) translateX(-50%);
   background: rgba(255, 255, 255, 0.13);
+  /* 只做位移折射，不加 blur：位移不会糊字 */
   -webkit-backdrop-filter: url(#cs-ind-lens);
   backdrop-filter: url(#cs-ind-lens);
   box-shadow:
@@ -1111,15 +1112,17 @@ body.glass-off .mobile-nav .dock-glow {
   position: relative; z-index: 1; flex: 0 0 auto; height: 46px;
   display: flex; align-items: center; gap: 0; padding: 0 13px; border-radius: 999px;
   color: var(--muted); text-decoration: none;
-  transition: color .22s ease, padding .4s cubic-bezier(.32,1.22,.58,1),
-              gap .4s cubic-bezier(.32,1.22,.58,1), transform .16s cubic-bezier(.32,1.3,.6,1);
+  contain: layout paint;            /* 隔离布局，减少整条重排 */
+  transition: color .2s ease, padding .26s cubic-bezier(.32,1.22,.58,1),
+              gap .26s cubic-bezier(.32,1.22,.58,1), transform .14s cubic-bezier(.32,1.3,.6,1);
 }
 .mobile-nav .di-icon { position: relative; display: grid; place-items: center; flex: none; }
 .mobile-nav .di-icon svg { width: 21px; height: 21px; transition: transform .3s cubic-bezier(.32,1.3,.6,1); }
 .mobile-nav .di-label {
   max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
   font-size: 12.5px; font-weight: 700; letter-spacing: .2px;
-  transition: max-width .4s cubic-bezier(.32,1.22,.58,1), opacity .18s ease .05s;
+  will-change: max-width;
+  transition: max-width .26s cubic-bezier(.32,1.22,.58,1), opacity .16s ease;
 }
 .mobile-nav .dock-item.active { color: var(--accent); gap: 7px; padding: 0 16px 0 13px; }
 .mobile-nav .dock-item.active .di-label { max-width: 72px; opacity: 1; }
@@ -1150,10 +1153,11 @@ body.glass-off .mobile-nav .dock-glow {
   position: fixed; right: 22px; bottom: 26px; z-index: 90;
   width: 58px; height: 58px; border-radius: 50%;
   cursor: pointer; display: grid; place-items: center; color: #fff;
-  overflow: visible; padding: 0;
+  overflow: hidden; padding: 0;
   background: rgba(255, 255, 255, 0.14);
-  -webkit-backdrop-filter: blur(4px) saturate(1.6) url(#cs-fab-lens);
-  backdrop-filter: blur(4px) saturate(1.6) url(#cs-fab-lens);
+  /* 只用模糊玻璃：位移透镜会在圆外露出矩形采样边界 */
+  -webkit-backdrop-filter: blur(12px) saturate(1.7);
+  backdrop-filter: blur(12px) saturate(1.7);
   border: 1px solid rgba(255, 255, 255, 0.45);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.65),
@@ -1163,14 +1167,14 @@ body.glass-off .mobile-nav .dock-glow {
 }
 /* 青绿染色（很淡，保留玻璃透明感） */
 .fab-submit::after {
-  content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; z-index: -1;
+  content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; z-index: 0;
   background: radial-gradient(120% 120% at 32% 16%,
     rgba(94,234,212,.30) 0%, rgba(20,184,166,.22) 55%, rgba(13,148,136,.16) 100%);
 }
-.fab-submit svg { width: 26px; height: 26px; stroke-width: 2.6;
+.fab-submit svg { width: 21px; height: 21px; stroke-width: 2.4; position: relative; z-index: 2;
   filter: drop-shadow(0 1px 2px rgba(13,148,136,.4)); }
 .fab-submit::before {
-  content: ''; position: absolute; inset: 3px; border-radius: 50%; pointer-events: none;
+  content: ''; position: absolute; inset: 3px; border-radius: 50%; pointer-events: none; z-index: 1;
   background: linear-gradient(150deg, rgba(255,255,255,.5) 0%, rgba(255,255,255,0) 45%);
   mix-blend-mode: screen;
 }
