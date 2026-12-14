@@ -42,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.21.0"
+API_VERSION = "1.21.1"
 
 
 class ApiError(Exception):
@@ -682,6 +682,27 @@ class App:
         self.extra_headers.append(("Set-Cookie", self._session_cookie(token)))
         db.audit("auth.register", username, actor_id=user_id, actor_name=username, ip=ctx["ip"])
         return {"ok": True, "data": self._me_payload(user)}
+
+    @route("POST", r"/api/auth/email/bind")
+    def bind_email(self, ctx):
+        """已登录用户补充绑定邮箱（注册时未填的情况）。绑定后需再验证。"""
+        settings = db.all_settings()
+        addr = mailer.normalize(ctx["body"].get("email"))
+        if not mailer.valid_email(addr):
+            raise ApiError("邮箱格式不正确", 400, "bad_email")
+        if not mailer.domain_allowed(settings, addr):
+            raise ApiError("该邮箱后缀不在允许名单内", 400, "domain_blocked")
+        with db.db() as conn:
+            dup = conn.execute("SELECT id FROM users WHERE email=? COLLATE NOCASE",
+                               (addr,)).fetchone()
+        if dup and int(dup[0]) != int(self.user["id"]):
+            raise ApiError("该邮箱已被其他账号绑定", 409, "email_taken")
+        with db.db() as conn:
+            conn.execute("UPDATE users SET email=?, email_verified=0 WHERE id=?",
+                         (addr, int(self.user["id"])))
+        db.audit("auth.email_bind", addr, actor_id=self.user["id"],
+                 actor_name=self.user["username"], ip=ctx.get("ip") or "")
+        return {"ok": True, "data": {"email": addr, "verified": False}}
 
     @route("POST", r"/api/auth/email/verify-code", auth=False)
     def email_verify_code(self, ctx):

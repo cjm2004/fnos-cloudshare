@@ -1603,8 +1603,11 @@ function renderAccount() {
       <div class="card profile-hero">
         <div class="avatar avatar-lg ${me.role === 'admin' ? 'indigo' : ''}">${esc(initials(me.username))}</div>
         <div class="grow"><div class="name">${esc(me.username)}</div><div class="sub">${me.role === 'admin' ? '管理员' : '普通用户'} · 加入于 ${fmtDate(me.created_at)}</div>
-          ${me.email ? `<div class="sub" style="margin-top:6px">邮箱 ${esc(me.email)} ${me.email_verified ? '<span class="badge badge-green" style="margin-left:6px">已验证</span>' : '<span class="badge badge-amber" style="margin-left:6px">未验证</span>'}</div>
-            ${me.email_verified ? '' : `<button class="btn btn-sm" data-act="verify-email" style="margin-top:6px">${icon('mail')}验证邮箱</button>`}` : ''}
+          ${me.email
+            ? `<div class="sub" style="margin-top:6px">邮箱 ${esc(me.email)} ${me.email_verified ? '<span class="badge badge-green" style="margin-left:6px">已验证</span>' : '<span class="badge badge-amber" style="margin-left:6px">未验证</span>'}</div>
+               ${me.email_verified ? '' : `<button class="btn btn-sm" data-act="verify-email" style="margin-top:6px">${icon('mail')}验证邮箱</button>`}`
+            : `<div class="sub" style="margin-top:6px">未绑定邮箱 <span class="badge badge-amber" style="margin-left:6px">未绑定</span></div>
+               <button class="btn btn-sm" data-act="bind-email" style="margin-top:6px">${icon('mail')}绑定邮箱</button>`}
           <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
             ${(me.allowed_providers || []).map((p) => providerBadge(p)).join('')}
           </div>
@@ -3155,6 +3158,12 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-act="delete-account"]')) {
     e.preventDefault();
     openDeleteAccountModal();
+    return;
+  }
+  const bindEmail = e.target.closest('[data-act="bind-email"]');
+  if (bindEmail) {
+    e.preventDefault();
+    openBindEmailModal();
     return;
   }
   const verifyEmail = e.target.closest('[data-act="verify-email"]');
@@ -4733,6 +4742,77 @@ async function renderMessages() {
 }
 
 /* ---------------- 验证邮箱（账户页补验证） ---------------- */
+function openBindEmailModal() {
+  openModal({
+    title: '绑定邮箱', sub: '绑定后可用于邮箱验证码登录与找回',
+    body: `<div class="stack" style="gap:14px">
+      <div class="notice info">${icon('info')}<div>填写邮箱 → 获取验证码 → 输入验证码完成验证。验证后可用于「邮箱验证码登录」。</div></div>
+      <div class="field"><label>邮箱</label>
+        <input class="input" id="bind-email" type="email" autocomplete="email" placeholder="you@example.com"></div>
+      <div class="field"><label>验证码</label>
+        <div class="row" style="gap:8px">
+          <input class="input" id="bind-code" inputmode="numeric" maxlength="6" placeholder="6 位验证码" style="flex:1">
+          <button class="btn" id="bind-send">获取验证码</button>
+        </div>
+        <div class="hint" id="bind-hint"></div></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button>
+      <button class="btn btn-primary" id="bind-go">${icon('check')}绑定并验证</button>`,
+    onMount(root) {
+      const emailInput = root.querySelector('#bind-email');
+      const codeInput = root.querySelector('#bind-code');
+      const sendBtn = root.querySelector('#bind-send');
+      const hint = root.querySelector('#bind-hint');
+      let boundEmail = '';
+
+      const ensureBound = async () => {
+        const email = emailInput.value.trim();
+        if (!email) { toast('请填写邮箱', 'error'); return ''; }
+        if (boundEmail === email) return email;
+        await api('/api/auth/email/bind', { method: 'POST', body: { email } });
+        boundEmail = email;
+        if (state.me) state.me.email = email;
+        return email;
+      };
+
+      sendBtn.addEventListener('click', async () => {
+        sendBtn.dataset.loading = 'true';
+        try {
+          const email = await ensureBound();
+          if (!email) return;
+          const r = await api('/api/auth/email/verify-code', { method: 'POST', body: { email } });
+          let left = (r && r.interval) || 60;
+          sendBtn.disabled = true; sendBtn.textContent = `${left}s 后重发`;
+          const t = setInterval(() => {
+            left -= 1;
+            if (left <= 0) { clearInterval(t); sendBtn.disabled = false; sendBtn.textContent = '获取验证码'; }
+            else sendBtn.textContent = `${left}s 后重发`;
+          }, 1000);
+          if (hint) hint.textContent = '验证码已发送，请查收收件箱（含垃圾邮件）。';
+        } catch (e) { toast(e.message, 'error'); }
+        finally { sendBtn.dataset.loading = 'false'; }
+      });
+
+      root.querySelector('#bind-go').addEventListener('click', async () => {
+        const code = codeInput.value.trim();
+        if (!code) { toast('请输入验证码', 'error'); return; }
+        const btn = root.querySelector('#bind-go');
+        btn.dataset.loading = 'true';
+        try {
+          const email = await ensureBound();
+          if (!email) return;
+          await api('/api/auth/email/verify', { method: 'POST', body: { email, code } });
+          toast('邮箱已绑定并验证', 'success');
+          closeModal();
+          await refreshMe();
+          renderAccount();
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
 function openVerifyEmailModal() {
   const email = state.me && state.me.email;
   if (!email) { toast('请先在注册时填写邮箱', 'error'); return; }
