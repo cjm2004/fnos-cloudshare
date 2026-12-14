@@ -4480,16 +4480,19 @@ function openTopupModal() {
 }
 
 async function openRefundModal(order) {
-  const isManual = order.channel === 'manual';
-  const methods = isManual
-    ? [
-        { v: 'balance', label: '退至余额', desc: '退回钱包余额，可直接购买其它套餐' },
-        { v: 'qr', label: '提交收款码', desc: '上传收款码，管理员转账给你' },
-      ]
-    : [
-        { v: 'balance', label: '退至余额', desc: '退回钱包余额，可直接购买其它套餐' },
-        { v: 'original', label: '原路退回', desc: '退回原支付渠道（微信 / 支付宝）' },
-      ];
+  // 可用方式由后端按「订单渠道 + 商户凭据是否配置」给出：
+  // 在线渠道未接入时不会出现「原路退回」，改为收款码
+  let methods = order.refund_methods;
+  if (!Array.isArray(methods) || !methods.length) {
+    try {
+      const list = await api('/api/orders');
+      const fresh = (list || []).find((o) => o.order_no === order.order_no);
+      if (fresh && Array.isArray(fresh.refund_methods)) methods = fresh.refund_methods;
+    } catch (e) { /* ignore */ }
+  }
+  if (!Array.isArray(methods) || !methods.length) {
+    methods = [{ v: 'balance', label: '退至余额', desc: '退回钱包余额' }];
+  }
   openModal({
     title: '申请退款', sub: `订单 ${order.order_no}`,
     body: `<div class="stack" style="gap:14px">

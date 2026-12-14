@@ -107,6 +107,32 @@ def pending_topups(limit: int = 100) -> list[dict[str, Any]]:
 REFUND_METHOD_LABEL = {"balance": "退至余额", "qr": "收款码转账", "original": "原路退回"}
 
 
+def refund_methods(order: dict, settings: dict) -> list[dict[str, Any]]:
+    """订单可用退款方式：原路退回要求该渠道的商户凭据已配置。"""
+    channel = str(order.get("channel") or "manual")
+    out = [{"v": "balance", "label": "退至余额",
+            "desc": "退回钱包余额，可直接购买其它套餐或继续下载"}]
+    if channel == "balance":
+        # 余额支付的订单：钱本来就在余额里，「原路」就是余额，无需其它选项
+        return out
+    original_ok = False
+    if channel == "alipay" and settings.get("pay_alipay_enabled") \
+            and settings.get("pay_alipay_app_id") and settings.get("pay_alipay_private_key"):
+        original_ok = True
+    elif channel == "wxpay" and settings.get("pay_wxpay_enabled") \
+            and settings.get("pay_wxpay_app_id") and settings.get("pay_wxpay_mch_id") \
+            and settings.get("pay_wxpay_api_key"):
+        original_ok = True
+    if original_ok:
+        out.append({"v": "original", "label": "原路退回",
+                    "desc": "退回原支付账户（管理员在渠道后台操作）"})
+    else:
+        # 扫码转账订单，或在线渠道未配置凭据 → 只能收款码转账
+        out.append({"v": "qr", "label": "提交收款码",
+                    "desc": "上传收款码，管理员转账给你"})
+    return out
+
+
 def refund_json(row, username: str = "") -> dict[str, Any]:
     method = row["refund_method"] if "refund_method" in row.keys() else "balance"
     return {
@@ -130,7 +156,14 @@ def request_refund(user_id: int, order_no: str, reason: str,
     if len(reason) < 2:
         raise ValueError("请填写退款理由")
     refund_method = str(refund_method or "balance")
-    if refund_method not in ("balance", "qr", "original"):
+    with db.db() as conn:
+        order_row = conn.execute("SELECT * FROM orders WHERE order_no=?", (order_no,)).fetchone()
+    if not order_row:
+        raise ValueError("订单不存在")
+    allowed = {m["v"] for m in refund_methods(dict(order_row), db.all_settings())}
+    if refund_method not in allowed:
+        if refund_method == "original":
+            raise ValueError("该订单不支持原路退回（支付渠道未配置），请选择退至余额或收款码")
         raise ValueError("退款方式无效")
     qr_account = str(qr_account or "").strip()
     if refund_method == "qr" and not qr_account:
@@ -187,7 +220,16 @@ def handle_refund(refund_id: int, approve: bool, note: str, actor_id: int) -> di
         conn.execute(
             "UPDATE refunds SET status=?, admin_note=?, handled_at=?, handled_by=? WHERE id=?",
             (status, str(note or "")[:200], int(time.time()), actor_id, refund_id))
-    if approve and (row["refund_method"] if "refund_method" in row.keys() else "balance") == "balance":
+    method = row["refund_method"] if "refund_method" in row.keys() else "balance"
+    with db.db() as conn:
+        order_row = conn.execute("SELECT * FROM orders WHERE order_no=?", (row["order_no"],)).fetchone()
+    allowed = {m["v"] for m in refund_methods(dict(order_row) if order_row else {}, db.all_settings())}
+    if approve and method not in allowed:
+        raise ValueError(
+            f"该订单不支持「{REFUND_METHOD_LABEL.get(method, method)}」"
+            f"（支付渠道未配置或订单为余额支付），请改为"
+            f"「{'、'.join(REFUND_METHOD_LABEL[m] for m in allowed)}」后再批准")
+    if approve and method == "balance":
         credit(int(row["user_id"]), int(row["amount_cents"] or 0), "refund",
                note=f"订单 {row['order_no']} 退款", ref=row["order_no"])
     db.audit("refund." + status, f"{row['order_no']}", actor_id=actor_id)

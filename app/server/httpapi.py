@@ -42,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.20.4"
+API_VERSION = "1.20.5"
 
 
 class ApiError(Exception):
@@ -2304,7 +2304,12 @@ class App:
 
     @route("GET", r"/api/orders")
     def list_orders(self, ctx):
-        return {"ok": True, "data": plans.user_orders(self.user["id"], 20)}
+        settings = db.all_settings()
+        items = plans.user_orders(self.user["id"], 20)
+        for it in items:
+            # 按订单渠道 + 商户配置给出可用退款方式
+            it["refund_methods"] = wallet.refund_methods(it, settings)
+        return {"ok": True, "data": items}
 
     @route("POST", r"/api/orders/([A-Za-z0-9]+)/cancel")
     def cancel_order(self, ctx, order_no):
