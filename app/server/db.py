@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS users (
     plan_expires_at INTEGER NOT NULL DEFAULT 0,
     plan_previous TEXT NOT NULL DEFAULT '{}',
     plan_quota_bytes INTEGER NOT NULL DEFAULT 0,
+    plan_egress_bytes INTEGER NOT NULL DEFAULT 0,
     plan_cycle_start INTEGER NOT NULL DEFAULT 0,
     plan_egress_start INTEGER NOT NULL DEFAULT 0,
     email TEXT NOT NULL DEFAULT '',
@@ -493,6 +494,7 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             ("balance_cents", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted", "INTEGER NOT NULL DEFAULT 0"),
             ("email_verified", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_egress_bytes", "INTEGER NOT NULL DEFAULT 0"),
             ("ui_prefs", "TEXT NOT NULL DEFAULT ''"),
         ):
             if name not in user_cols:

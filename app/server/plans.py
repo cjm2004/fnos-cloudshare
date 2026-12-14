@@ -83,6 +83,8 @@ def plan_status(user: dict) -> dict[str, Any]:
     days_left = 0
     if expires:
         days_left = max(0, (expires - int(time.time()) + 86399) // 86400)
+    quota = int(user.get("plan_quota_bytes") or 0)
+    egress = int(user.get("plan_egress_bytes") or 0)
     return {
         "active": active,
         "plan_id": plan_id,
@@ -91,6 +93,8 @@ def plan_status(user: dict) -> dict[str, Any]:
         "expires_at": expires,
         "days_left": days_left,
         "permanent": bool(plan_id and expires == 0),
+        "quota_bytes": quota if active else 0,
+        "egress_bytes": egress if active else 0,
     }
 
 
@@ -113,6 +117,7 @@ def apply_plan(user_id: int, plan: dict, order_no: str = "",
         user = dict(row)
         days = int(plan["duration_days"] or 0) * quantity
         quota_days = int(plan["quota_days"] or 0)
+        egress_days = int(plan["egress_days"] or 0)
         active = plan_active(user)
         current_expiry = int(user.get("plan_expires_at") or 0)
         base = current_expiry if (active and current_expiry) else now
@@ -125,16 +130,26 @@ def apply_plan(user_id: int, plan: dict, order_no: str = "",
         elif previous_grant > 0:
             # 周期套餐：额度不叠加，续费只延长时间
             grant = max(previous_grant, grant) if grant > 0 else previous_grant
+        # 下载流量额度（egress）：与转存同一套叠加规则
+        egress = int(plan["egress_bytes"] or 0)
+        prev_egress = int(user.get("plan_egress_bytes") or 0) if active else 0
+        if egress_days == -1 and egress > 0:
+            # 一次性（用完为止）：买 N 份 = 叠加 N 份
+            egress = (prev_egress or 0) + egress * quantity
+        elif prev_egress > 0:
+            # 周期制：不叠加，续费只延长时间
+            egress = max(prev_egress, egress) if egress > 0 else prev_egress
         started = int(user.get("plan_started_at") or now) if active else now
         conn.execute(
             "UPDATE users SET plan_id=?, plan_name=?, plan_started_at=?, plan_expires_at=?,"
-            " plan_quota_bytes=?, plan_cycle_start=?, plan_egress_start=? WHERE id=?",
-            (int(plan["id"]), plan["name"], started, expires, grant, now, now, user_id))
+            " plan_quota_bytes=?, plan_egress_bytes=?, plan_cycle_start=?, plan_egress_start=?"
+            " WHERE id=?",
+            (int(plan["id"]), plan["name"], started, expires, grant, egress, now, now, user_id))
         conn.execute(
             "INSERT INTO user_plans(user_id,plan_id,order_no,plan_name,started_at,"
             "expires_at,snapshot,status) VALUES (?,?,?,?,?,?,?,'active')",
             (user_id, int(plan["id"]), order_no or "", plan["name"], now, expires,
-             json.dumps({"quota_bytes": grant,
+             json.dumps({"quota_bytes": grant, "egress_bytes": egress,
                          "speed_kbps": plan["speed_kbps"],
                          "max_tasks": plan["max_tasks"],
                          "retention_days": plan["retention_days"],
@@ -142,7 +157,7 @@ def apply_plan(user_id: int, plan: dict, order_no: str = "",
                         ensure_ascii=False)))
     db.audit("plan.apply", f"{plan['name']} -> uid {user_id}", actor_id=user_id,
              actor_name=user.get("username") or "")
-    return {"expires_at": expires, "quota_bytes": grant}
+    return {"expires_at": expires, "quota_bytes": grant, "egress_bytes": egress}
 
 
 def expire_if_needed(user: dict) -> bool:
@@ -155,7 +170,7 @@ def expire_if_needed(user: dict) -> bool:
     with db.db() as conn:
         conn.execute(
             "UPDATE users SET plan_id=0, plan_name='', plan_started_at=0, plan_expires_at=0,"
-            " plan_quota_bytes=0, plan_cycle_start=0, plan_egress_start=0,"
+            " plan_quota_bytes=0, plan_egress_bytes=0, plan_cycle_start=0, plan_egress_start=0,"
             " plan_previous='{}' WHERE id=?", (user["id"],))
         conn.execute("UPDATE user_plans SET status='expired' WHERE user_id=? AND status='active'",
                      (user["id"],))

@@ -136,7 +136,8 @@ def egress_state(user: dict, plan_row: dict | None, provider: str | None = None)
     """Egress (NAS→user) buckets: 套餐 first, then 个人基础."""
     now = int(time.time())
     base_q = int(user.get("egress_bytes") or 0)
-    plan_q = int((plan_row or {}).get("egress_bytes") or 0)
+    # 优先用「实际授予的下载额度」（多份购买会叠加），无则回退套餐原值
+    plan_q = int(user.get("plan_egress_bytes") or 0) or int((plan_row or {}).get("egress_bytes") or 0)
     if provider and not charges.plan_allows_provider(plan_row, provider):
         # 套餐限定了网盘：其它网盘的下载不占用套餐的下载额度
         plan_q = 0
