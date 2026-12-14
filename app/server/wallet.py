@@ -229,9 +229,44 @@ def handle_refund(refund_id: int, approve: bool, note: str, actor_id: int) -> di
             f"该订单不支持「{REFUND_METHOD_LABEL.get(method, method)}」"
             f"（支付渠道未配置或订单为余额支付），请改为"
             f"「{'、'.join(REFUND_METHOD_LABEL[m] for m in allowed)}」后再批准")
-    if approve and method == "balance":
-        credit(int(row["user_id"]), int(row["amount_cents"] or 0), "refund",
-               note=f"订单 {row['order_no']} 退款", ref=row["order_no"])
+    revoked: dict[str, Any] = {}
+    if approve:
+        if method == "balance":
+            credit(int(row["user_id"]), int(row["amount_cents"] or 0), "refund",
+                   note=f"订单 {row['order_no']} 退款", ref=row["order_no"])
+        # 收回该订单授予的套餐权益（额度 / 下载流量 / 时长）
+        try:
+            import plans
+            revoked = plans.revoke_order(int(row["user_id"]), row["order_no"])
+        except Exception:
+            revoked = {}
+        if revoked:
+            try:
+                import messages
+                site = db.get_setting("site_name", "云盘共享")
+                def _fmt(b: int) -> str:
+                    if b >= 1073741824:
+                        return f"{b / 1073741824:.2f} GB"
+                    if b >= 1048576:
+                        return f"{b / 1048576:.1f} MB"
+                    if b >= 1024:
+                        return f"{b / 1024:.1f} KB"
+                    return f"{b} B"
+
+                parts = []
+                if revoked.get("quota_cut"):
+                    parts.append(f"转存容量 {_fmt(int(revoked['quota_cut']))}")
+                if revoked.get("egress_cut"):
+                    parts.append(f"下载流量 {_fmt(int(revoked['egress_cut']))}")
+                body = (f"订单 {row['order_no']} 的退款已处理，"
+                        f"退还 ¥{int(row['amount_cents'] or 0) / 100:.2f}。")
+                if parts:
+                    body += f" 该订单授予的{'、'.join(parts)}已同时收回。"
+                if revoked.get("cleared"):
+                    body += " 套餐权益已全部收回，如需继续使用请重新购买。"
+                messages.send(0, int(row["user_id"]), "退款已完成", body)
+            except Exception:
+                pass
     db.audit("refund." + status, f"{row['order_no']}", actor_id=actor_id)
     with db.db() as conn:
         r = conn.execute("SELECT * FROM refunds WHERE id=?", (refund_id,)).fetchone()

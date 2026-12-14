@@ -160,6 +160,78 @@ def apply_plan(user_id: int, plan: dict, order_no: str = "",
     return {"expires_at": expires, "quota_bytes": grant, "egress_bytes": egress}
 
 
+def revoke_order(user_id: int, order_no: str) -> dict[str, Any]:
+    """退款批准后收回该订单授予的套餐权益（额度 / 下载流量 / 时长）。
+
+    - 一次性额度（quota_days=-1 / egress_days=-1）：按 order.quantity 份扣减
+    - 周期制额度：只有该套餐没有其它在用的已支付订单时才清零
+    - 时长：duration_days × quantity 天，从到期时间扣回，最低到「现在」
+    """
+    order = get_order(order_no)
+    if not order or str(order.get("kind") or "plan") == "topup":
+        return {}
+    plan = get_plan(int(order["plan_id"] or 0))
+    if not plan:
+        return {}
+    qty = max(1, int(order.get("quantity") or 1))
+    now = int(time.time())
+    with db.db() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            return {}
+        user = dict(row)
+
+        # 该套餐是否还有其它已支付未退款订单
+        others = 0
+        for o in conn.execute(
+                "SELECT order_no, quantity FROM orders WHERE user_id=? AND plan_id=? "
+                "AND status='paid' AND order_no<>?", (user_id, int(plan["id"]), order_no)):
+            others += max(1, int(o["quantity"] or 1))
+
+        cur_q = int(user.get("plan_quota_bytes") or 0)
+        cur_e = int(user.get("plan_egress_bytes") or 0)
+        cur_exp = int(user.get("plan_expires_at") or 0)
+
+        quota_days = int(plan["quota_days"] or 0)
+        egress_days = int(plan["egress_days"] or 0)
+        days = int(plan["duration_days"] or 0) * qty
+
+        qb = int(plan["quota_bytes"] or 0)
+        eb = int(plan["egress_bytes"] or 0)
+        if quota_days == -1:
+            new_q = max(0, cur_q - qb * qty)
+        else:
+            new_q = 0 if others == 0 else cur_q   # 周期制：退光才清零
+        if egress_days == -1:
+            new_e = max(0, cur_e - eb * qty)
+        else:
+            new_e = 0 if others == 0 else cur_e
+
+        new_exp = 0
+        if cur_exp:
+            new_exp = cur_exp - days * 86400 if days else cur_exp
+            if new_exp < now:
+                new_exp = now if (others or new_q or new_e) else 0
+
+        clear = (new_exp == 0 or new_exp <= now) and new_q == 0 and new_e == 0
+        if clear:
+            conn.execute(
+                "UPDATE users SET plan_id=0, plan_name='', plan_quota_bytes=0,"
+                " plan_egress_bytes=0, plan_expires_at=0, plan_started_at=0,"
+                " plan_cycle_start=0, plan_egress_start=0 WHERE id=?", (user_id,))
+        else:
+            conn.execute(
+                "UPDATE users SET plan_quota_bytes=?, plan_egress_bytes=?, plan_expires_at=?"
+                " WHERE id=?", (new_q, new_e, new_exp, user_id))
+    result = {"quota_bytes": new_q, "egress_bytes": new_e,
+              "expires_at": new_exp, "cleared": clear,
+              "quota_cut": max(0, cur_q - new_q), "egress_cut": max(0, cur_e - new_e)}
+    db.audit("plan.revoke",
+             f"{plan['name']} ×{qty} -> uid {user_id} 扣转存 {result['quota_cut']}B "
+             f"扣下载 {result['egress_cut']}B", actor_id=user_id)
+    return result
+
+
 def expire_if_needed(user: dict) -> bool:
     """Clear an elapsed plan. Base limits were never modified, so nothing to restore."""
     if not user.get("plan_id"):
