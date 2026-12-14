@@ -1466,6 +1466,54 @@ function openUiSettingsModal() {
   });
 }
 
+function openDeleteAccountModal() {
+  const me = state.me || {};
+  const balance = (me.balance_cents || 0) / 100;
+  const warn = [];
+  warn.push('账号、配额、套餐、券、签到/抽奖记录、站内消息会被永久删除。');
+  if (balance > 0) warn.push(`钱包余额 ¥${balance.toFixed(2)} 将一并作废，不会退还。`);
+  if (me.plan && me.plan.plan_id) warn.push(`套餐「${esc(me.plan.name)}」会被收回。`);
+  warn.push('服务器上已下载的文件会被删除。');
+  warn.push('用户名会立即释放，其他人可以重新注册。');
+  openModal({
+    title: '注销账号', sub: me.username,
+    body: `<div class="stack" style="gap:14px">
+      <div class="notice" style="border-color:rgba(244,63,94,.35);color:var(--rose)">
+        ${icon('alert')}<div><b>此操作不可撤销。</b><br>${warn.map((w) => '· ' + w).join('<br>')}</div>
+      </div>
+      <div class="field"><label>登录密码</label>
+        <input class="input" type="password" id="del-pass" autocomplete="current-password" placeholder="输入当前密码"></div>
+      <div class="field"><label>输入「注销」两个字确认</label>
+        <input class="input" id="del-confirm" placeholder="注销" autocomplete="off"></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button>
+      <button class="btn btn-danger" id="del-go">${icon('trash')}永久注销</button>`,
+    onMount(root) {
+      root.querySelector('#del-go').addEventListener('click', async () => {
+        const password = root.querySelector('#del-pass').value;
+        const confirm = root.querySelector('#del-confirm').value.trim();
+        if (confirm !== '注销') { toast('请输入「注销」两个字确认', 'error'); return; }
+        if (!password) { toast('请输入登录密码', 'error'); return; }
+        const btn = root.querySelector('#del-go');
+        btn.dataset.loading = 'true';
+        try {
+          const res = await api('/api/auth/delete', { method: 'POST', body: { password, confirm } });
+          closeModal();
+          toast('账号已注销，感谢使用', 'success');
+          setMe(null);
+          state.me = null;
+          location.hash = '#/';
+          renderAuth();
+          if (res && res.renamed) console.info('username freed:', res.renamed);
+        } catch (e) {
+          toast(e.message, 'error');
+          btn.dataset.loading = 'false';
+        }
+      });
+    },
+  });
+}
+
 function openPasswordModal() {
   openModal({
     title: '修改密码', sub: state.me ? state.me.username : '',
@@ -1546,6 +1594,9 @@ function renderAccount() {
   }
   moreLinks.push({ act: 'password-modal', label: '修改密码', sub: '更改登录密码', icon: 'key' });
   moreLinks.push({ act: 'ui-settings', label: '界面与底栏', sub: '玻璃特效 · 底栏项目', icon: 'settings' });
+  if (me.role !== 'admin') {
+    moreLinks.push({ act: 'delete-account', label: '注销账号', sub: '永久删除账号与数据', icon: 'trash' });
+  }
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">ACCOUNT</div><h1 class="page-title">账户</h1><div class="page-desc">查看配额、修改密码，或切换界面主题。</div></div></div>
     <div class="grid g2">
@@ -3099,6 +3150,11 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-act="password-modal"]')) {
     e.preventDefault();
     openPasswordModal();
+    return;
+  }
+  if (e.target.closest('[data-act="delete-account"]')) {
+    e.preventDefault();
+    openDeleteAccountModal();
     return;
   }
   const verifyEmail = e.target.closest('[data-act="verify-email"]');

@@ -42,7 +42,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.20.6"
+API_VERSION = "1.21.0"
 
 
 class ApiError(Exception):
@@ -1493,6 +1493,70 @@ class App:
         db.audit("user.delete", user["username"], actor_id=self.user["id"],
                  actor_name=self.user["username"])
         return {"ok": True}
+
+    @route("POST", r"/api/auth/delete")
+    def delete_self(self, ctx):
+        """用户主动注销账号：校验密码 + 二次确认，清理任务缓存后释放用户名。"""
+        if self.user["role"] == "admin":
+            raise ApiError("管理员账号不能自行注销，请先转移管理员权限", 400, "admin_protected")
+        body = ctx["body"]
+        password = str(body.get("password") or "")
+        confirm = str(body.get("confirm") or "").strip()
+        if confirm != "注销":
+            raise ApiError("请输入「注销」两个字确认", 400, "bad_confirm")
+        if not password or not verify_password(password, self.user["password_hash"]):
+            raise ApiError("密码不正确", 401, "bad_password")
+
+        uid = int(self.user["id"])
+        uname = self.user["username"]
+        balance = wallet.balance(uid)
+
+        # 清理本地缓存目录（任务文件）
+        with db.db() as conn:
+            paths = [r[0] for r in conn.execute(
+                "SELECT storage_path FROM tasks WHERE user_id=? AND storage_path<>''", (uid,))]
+        cleaned = 0
+        for pth in paths:
+            try:
+                shutil.rmtree(pth, ignore_errors=True)
+                cleaned += 1
+            except Exception:
+                pass
+
+        with db.db() as conn:
+            task_count = conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id=?", (uid,)).fetchone()[0]
+            # 清掉与账号强相关的数据（任务行保留以便历史可追溯）
+            for table in ("usage_ledger", "usage_charges", "download_logs", "grants",
+                          "checkins", "lottery_records", "user_plans", "legal_acceptances",
+                          "refunds", "messages"):
+                try:
+                    if table == "messages":
+                        conn.execute("DELETE FROM messages WHERE sender_id=? OR receiver_id=?", (uid, uid))
+                    elif table == "refunds":
+                        conn.execute("DELETE FROM refunds WHERE user_id=?", (uid,))
+                    else:
+                        conn.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+                except Exception:
+                    pass
+            conn.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+            if task_count:
+                # 有历史任务：保留行，重命名释放用户名
+                freed = f"{uname}（已注销{uid}）"
+                conn.execute(
+                    "UPDATE users SET enabled=0, deleted=1, username=?, plan_id=0, plan_name='',"
+                    " plan_quota_bytes=0, plan_egress_bytes=0, plan_expires_at=0,"
+                    " plan_started_at=0, plan_cycle_start=0, plan_egress_start=0,"
+                    " balance_cents=0, email='', email_verified=0 WHERE id=?", (freed, uid))
+                renamed = freed
+            else:
+                conn.execute("DELETE FROM users WHERE id=?", (uid,))
+                renamed = ""
+        db.audit("user.self_delete",
+                 f"{uname}（余额 ¥{balance / 100:.2f}，任务 {task_count}，清理缓存 {cleaned}）",
+                 actor_id=uid, actor_name=uname, ip=ctx.get("ip") or "")
+        return {"ok": True, "data": {"deleted": True, "renamed": renamed,
+                                     "tasks": task_count, "cleaned": cleaned,
+                                     "balance_cents": balance}}
 
     @route("GET", r"/api/admin/invites", admin=True)
     def admin_invites(self, ctx):
