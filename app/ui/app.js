@@ -48,6 +48,7 @@ const ICON_PATHS = {
   tag: '<path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.6"/>',
   ticket: '<path d="M3.5 7a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 5v2M14 11v2M14 17v2"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+  lifeBuoy: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.6"/><path d="m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9"/>',
   log: '<path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M15 3.5V8h4"/><path d="M9 12h6M9 16h6"/>',
   logout: '<path d="M14 4.5H6a1.5 1.5 0 0 0-1.5 1.5v12A1.5 1.5 0 0 0 6 19.5h8"/><path d="M17 8.5 20.5 12 17 15.5"/><path d="M10 12h10.5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.3 4.3l1.4 1.4M18.3 18.3l1.4 1.4M2.5 12h2M19.5 12h2M4.3 19.7l1.4-1.4M18.3 5.7l1.4-1.4"/>',
@@ -365,6 +366,8 @@ function setMe(me) {
     balance: me.balance || '0.00',
     pending_orders: me.pending_orders || 0,
     pending_orders_review: me.pending_orders_review || 0,
+    pending_tickets: me.pending_tickets || 0,
+    ticket_replies: me.ticket_replies || 0,
     unread_messages: me.unread_messages || 0,
 
     voucher_total_bytes: me.voucher_total_bytes || 0,
@@ -597,6 +600,8 @@ function navItems() {
     const site = state.site || {};
     if (site.checkin_enabled) items.push({ route: 'checkin', label: '签到', icon: 'calendar' });
     if (site.lottery_enabled) items.push({ route: 'lottery', label: '抽奖', icon: 'gift' });
+    items.push({ route: 'tickets', label: '工单', icon: 'lifeBuoy',
+                 badge: state.me.ticket_replies || 0 });
   }
   if (state.me) {
     items.push({ route: 'grants', label: '我的券', icon: 'ticket',
@@ -621,6 +626,8 @@ function navItems() {
       { route: 'admin-daily', label: '签到/抽奖', icon: 'gift' },
       { route: 'admin-storage', label: '存储与默认', icon: 'database' },
       { route: 'admin-tasks', label: '任务', icon: 'list' },
+      { route: 'admin-tickets', label: '工单', icon: 'lifeBuoy',
+        badge: state.me.pending_tickets || 0 },
       { route: 'settings', label: '设置', icon: 'settings' },
       { route: 'logs', label: '日志', icon: 'log' },
     );
@@ -1093,6 +1100,8 @@ function router() {
   else if (route === 'orders') renderMyOrders();
   else if (route === 'wallet') renderWallet();
   else if (route === 'messages') renderMessages();
+  else if (route === 'tickets') renderTickets();
+  else if (route === 'admin-tickets' && isAdmin()) renderAdminTickets();
   else if (route === 'checkin') renderCheckin();
   else if (route === 'lottery') renderLottery();
   else if (route === 'admin-daily' && isAdmin()) renderAdminDaily();
@@ -1557,6 +1566,7 @@ function renderAccount() {
     grants: ['我的券', me.voucher_count ? `${me.voucher_count} 张待处理` : '领取 / 使用', 'ticket'],
     checkin: ['签到', '每日领容量', 'calendar'],
     lottery: ['抽奖', '每日一次', 'gift'],
+    tickets: ['工单', me.ticket_replies ? `${me.ticket_replies} 条新回复` : '提交问题 / 查看回复', 'lifeBuoy'],
   };
   // 管理员专属入口（手机端没有侧边栏，必须在这里给出）
   const ADMIN_META = {
@@ -1575,6 +1585,7 @@ function renderAccount() {
     'admin-daily': ['签到 / 抽奖', '奖励 / 奖项', 'gift'],
     'admin-storage': ['存储与默认', '缓存 / 默认额度', 'database'],
     'admin-tasks': ['任务管理', '全部任务 / 重试', 'list'],
+    'admin-tickets': ['工单', '用户提交的问题', 'lifeBuoy'],
     settings: ['站点设置', '名称 / 注册 / 公告', 'settings'],
     logs: ['操作日志', '登录 / 管理记录', 'log'],
   };
@@ -3170,6 +3181,17 @@ document.addEventListener('click', async (e) => {
   if (verifyEmail) {
     e.preventDefault();
     openVerifyEmailModal();
+    return;
+  }
+  const ticketNew = e.target.closest('[data-act="ticket-new"]');
+  if (ticketNew) { e.preventDefault(); openTicketNewModal(); return; }
+  const ticketFilter = e.target.closest('[data-ticket-filter]');
+  if (ticketFilter) { e.preventDefault(); renderAdminTickets(ticketFilter.dataset.ticketFilter); return; }
+  const ticketOpen = e.target.closest('[data-ticket-open]');
+  if (ticketOpen) {
+    e.preventDefault();
+    const isAdminView = state.route === 'admin-tickets';
+    openTicketDetail(ticketOpen.dataset.ticketOpen, isAdminView);
     return;
   }
   const annCenter = e.target.closest('[data-act="ann-center"]');
@@ -5082,4 +5104,158 @@ function paintPrizeRows() {
     <td><span class="badge ${p.enabled ? 'badge-green' : 'badge'}">${p.enabled ? '启用' : '停用'}</span></td>
     <td class="th-right"><button class="btn btn-ghost btn-sm" data-prize-del="${p.id}">${icon('trash')}</button></td>
   </tr>`).join('') || `<tr><td colspan="6">${emptyState('gift', '还没有奖项，点击上方加奖项')}</td></tr>`;
+}
+
+/* ================================================================== */
+/* 用户工单                                                            */
+/* ================================================================== */
+const TICKET_CATS = [['bug', '功能异常'], ['billing', '支付 / 退款'], ['quota', '额度 / 限速'],
+  ['account', '账号 / 登录'], ['provider', '网盘下载'], ['other', '其他']];
+const TICKET_STATUS_CLASS = { open: 'badge-amber', replied: 'badge-blue', closed: 'badge-green' };
+
+function ticketStatusBadge(t) {
+  return `<span class="badge ${TICKET_STATUS_CLASS[t.status] || ''}">${esc(t.status_label || t.status)}</span>`;
+}
+
+async function renderTickets() {
+  if (!state.me) { renderAuth(); return; }
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('工单');
+  let d;
+  try { d = await api('/api/tickets'); } catch (e) {
+    $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
+  }
+  if (seq !== state.renderSeq) return;
+  const list = (d && d.tickets) || [];
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">SUPPORT</div><h1 class="page-title">工单</h1>
+      <div class="page-desc">遇到问题可以提交工单，管理员回复后会同时发站内消息通知你。</div></div>
+      <button class="btn btn-primary" data-act="ticket-new">${icon('plus')}提交工单</button></div>
+    ${list.length ? `<div class="card mt16"><div class="table-wrap"><table class="table">
+      <thead><tr><th>标题</th><th>分类</th><th>状态</th><th>回复</th><th>更新时间</th></tr></thead>
+      <tbody>${list.map((t) => `<tr data-ticket-open="${t.id}" style="cursor:pointer">
+        <td><b>${esc(t.subject)}</b><div class="tiny muted">#${t.id}</div></td>
+        <td class="nowrap tiny">${esc(t.category_label)}</td>
+        <td>${ticketStatusBadge(t)}</td>
+        <td class="tiny">${t.reply_count || 0} 条</td>
+        <td class="nowrap tiny muted">${new Date(t.updated_at * 1000).toLocaleString('zh-CN')}</td>
+      </tr>`).join('')}</tbody></table></div></div>`
+      : `<div class="card mt16">${emptyState('lifeBuoy', '还没有工单', '遇到问题点击右上角「提交工单」。')}</div>`}`;
+}
+
+function openTicketNewModal() {
+  openModal({
+    title: '提交工单', sub: '描述越清楚，处理越快',
+    body: `<div class="stack" style="gap:14px">
+      <div class="field"><label>问题分类</label>
+        <select class="select" id="tk-cat">${TICKET_CATS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+      <div class="field"><label>标题</label>
+        <input class="input" id="tk-subject" maxlength="120" placeholder="一句话说明问题，例如：夸克下载速度很慢"></div>
+      <div class="field"><label>详细描述</label>
+        <textarea class="textarea" id="tk-body" style="min-height:130px" placeholder="发生了什么？哪个链接/订单号？什么时间？可以看到什么提示？"></textarea></div>
+    </div>`,
+    foot: `<button class="btn btn-ghost" data-modal-close>取消</button>
+      <button class="btn btn-primary" id="tk-submit">${icon('check')}提交工单</button>`,
+    onMount(root) {
+      root.querySelector('#tk-submit').addEventListener('click', async () => {
+        const subject = root.querySelector('#tk-subject').value.trim();
+        const body = root.querySelector('#tk-body').value.trim();
+        if (!subject) { toast('请填写标题', 'error'); return; }
+        if (!body) { toast('请描述问题', 'error'); return; }
+        const btn = root.querySelector('#tk-submit'); btn.dataset.loading = 'true';
+        try {
+          await api('/api/tickets', { method: 'POST', body: {
+            subject, body, category: root.querySelector('#tk-cat').value } });
+          toast('工单已提交，管理员会尽快处理', 'success');
+          closeModal(); renderTickets();
+        } catch (e) { toast(e.message, 'error'); }
+        finally { btn.dataset.loading = 'false'; }
+      });
+    },
+  });
+}
+
+async function openTicketDetail(ticketId, admin = false) {
+  let t;
+  try { t = await api(admin ? `/api/admin/tickets/${ticketId}` : `/api/tickets/${ticketId}`); }
+  catch (e) { toast(e.message, 'error'); return; }
+  const replies = t.replies || [];
+  const closed = t.status === 'closed';
+  openModal({
+    title: `工单 #${t.id} · ${t.subject}`, sub: `${admin ? `${t.username} · ` : ''}${t.category_label} · ${t.status_label}`,
+    wide: true,
+    body: `<div class="stack" style="gap:12px">
+      <div class="card card-pad" style="background:var(--panel-2)">
+        <div class="tiny muted" style="margin-bottom:6px">${new Date(t.created_at * 1000).toLocaleString('zh-CN')} 提交</div>
+        <div style="white-space:pre-wrap;line-height:1.65">${esc(t.body)}</div>
+      </div>
+      ${replies.length ? replies.map((r) => `<div class="ticket-reply ${r.author_role === 'admin' ? 'from-admin' : ''}">
+        <div class="tr-head"><b>${esc(r.author_name)}</b>${r.author_role === 'admin' ? '<span class="badge badge-accent">管理员</span>' : ''}
+          <span class="tiny muted">${new Date(r.created_at * 1000).toLocaleString('zh-CN')}</span></div>
+        <div class="tr-body">${esc(r.body)}</div>
+      </div>`).join('') : '<div class="tiny muted" style="text-align:center">暂无回复</div>'}
+      ${closed ? '<div class="notice info">' + icon('info') + '<div>工单已关闭。</div></div>'
+        : `<div class="field"><label>${admin ? '回复用户（会同时发站内消息）' : '追加说明'}</label>
+            <textarea class="textarea" id="tk-reply" style="min-height:80px" placeholder="输入回复内容…"></textarea></div>`}
+    </div>`,
+    foot: `${admin && !closed ? `<button class="btn btn-ghost" id="tk-close" style="margin-right:auto">${icon('x')}关闭工单</button>` : ''}
+      <button class="btn btn-ghost" data-modal-close>关闭窗口</button>
+      ${!closed ? `<button class="btn btn-primary" id="tk-send">${icon('send')}发送</button>` : ''}`,
+    onMount(root) {
+      const send = root.querySelector('#tk-send');
+      if (send) send.addEventListener('click', async () => {
+        const body = root.querySelector('#tk-reply').value.trim();
+        if (!body) { toast('请填写内容', 'error'); return; }
+        send.dataset.loading = 'true';
+        try {
+          await api(admin ? `/api/admin/tickets/${t.id}/reply` : `/api/tickets/${t.id}`, {
+            method: 'POST', body: { body } });
+          toast('已发送', 'success');
+          closeModal();
+          if (admin) { await refreshMe(); renderAdminTickets(); } else { await refreshMe(); renderTickets(); }
+        } catch (e) { toast(e.message, 'error'); send.dataset.loading = 'false'; }
+      });
+      const closeBtn = root.querySelector('#tk-close');
+      if (closeBtn) closeBtn.addEventListener('click', async () => {
+        try {
+          await api(`/api/admin/tickets/${t.id}/close`, { method: 'POST' });
+          toast('工单已关闭', 'success');
+          closeModal(); await refreshMe(); renderAdminTickets();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    },
+  });
+}
+
+async function renderAdminTickets(filter = state.ticketFilter || '') {
+  if (!isAdmin()) { location.hash = '#/dashboard'; return; }
+  state.ticketFilter = filter;
+  const seq = ++state.renderSeq;
+  $('#view').innerHTML = loadingView('工单');
+  let list = [];
+  try {
+    const d = await api('/api/admin/tickets' + (filter ? `?status=${filter}` : ''));
+    list = (d && d.tickets) || [];
+  } catch (e) { $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return; }
+  if (seq !== state.renderSeq) return;
+  const filters = [['', '全部'], ['open', '待处理'], ['replied', '已回复'], ['closed', '已关闭']];
+  $('#view').innerHTML = `
+    <div class="page-head rise"><div><div class="eyebrow">TICKETS</div><h1 class="page-title">工单</h1>
+      <div class="page-desc">普通用户提交的问题；回复会同时给用户发一条站内消息。</div></div>
+      <button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button></div>
+    <div class="row wrap" style="gap:8px;margin-bottom:12px">
+      ${filters.map(([v, l]) => `<button class="btn btn-sm ${filter === v ? 'btn-primary' : ''}" data-ticket-filter="${v}">${l}</button>`).join('')}
+    </div>
+    ${list.length ? `<div class="card"><div class="table-wrap"><table class="table">
+      <thead><tr><th>用户</th><th>标题</th><th>分类</th><th>状态</th><th>回复</th><th>更新时间</th><th class="th-right">操作</th></tr></thead>
+      <tbody>${list.map((t) => `<tr data-ticket-open="${t.id}" style="cursor:pointer">
+        <td class="nowrap">${esc(t.username || ('用户' + t.user_id))}</td>
+        <td><b>${esc(t.subject)}</b><div class="tiny muted">#${t.id}</div></td>
+        <td class="tiny nowrap">${esc(t.category_label)}</td>
+        <td>${ticketStatusBadge(t)}</td>
+        <td class="tiny">${t.reply_count || 0} 条</td>
+        <td class="nowrap tiny muted">${new Date(t.updated_at * 1000).toLocaleString('zh-CN')}</td>
+        <td class="th-right"><button class="btn btn-sm" data-ticket-open="${t.id}">${icon('mail')}查看</button></td>
+      </tr>`).join('')}</tbody></table></div></div>`
+      : `<div class="card">${emptyState('lifeBuoy', '没有工单', '用户提交工单后会出现在这里。')}</div>`}`;
 }

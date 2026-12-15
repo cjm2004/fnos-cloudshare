@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.21.1
+version               = 1.22.0
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.21.1：注册时未填邮箱的用户可在账户页主动「绑定邮箱」并验证（新增 /api/auth/email/bind）。
+changelog             = 1.22.0：新增工单系统——普通用户提交/追加工单，管理员在「管理后台→工单」收消息、回复（同步站内私信）与关闭；导航与更多功能加入工单入口与未处理角标。

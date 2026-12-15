@@ -11,6 +11,7 @@ import re
 import secrets
 import shutil
 import threading
+import tickets
 import time
 import urllib.parse
 from pathlib import Path
@@ -42,7 +43,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.21.1"
+API_VERSION = "1.22.0"
 
 
 class ApiError(Exception):
@@ -1515,6 +1516,74 @@ class App:
                  actor_name=self.user["username"])
         return {"ok": True}
 
+    # ------------------------------------------------------------------
+    # 用户工单（普通用户提交，管理员收消息并回复）
+    # ------------------------------------------------------------------
+    @route("POST", r"/api/tickets")
+    def ticket_create(self, ctx):
+        body = ctx["body"]
+        try:
+            item = tickets.create(self.user["id"], str(body.get("subject") or ""),
+                                  str(body.get("body") or ""), str(body.get("category") or "other"))
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_ticket")
+        return {"ok": True, "data": item}
+
+    @route("GET", r"/api/tickets")
+    def ticket_list(self, ctx):
+        return {"ok": True, "data": {"tickets": tickets.list_user(self.user["id"])}}
+
+    @route("GET", r"/api/tickets/(\d+)")
+    def ticket_detail(self, ctx, tid):
+        item = tickets.get(int(tid), int(self.user["id"]))
+        if not item:
+            raise ApiError("工单不存在", 404, "not_found")
+        return {"ok": True, "data": item}
+
+    @route("POST", r"/api/tickets/(\d+)")
+    def ticket_reply_by_user(self, ctx, tid):
+        try:
+            item = tickets.add_reply(int(tid), int(self.user["id"]), "user",
+                                     str(ctx["body"].get("body") or ""))
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_reply")
+        return {"ok": True, "data": item}
+
+    @route("GET", r"/api/admin/tickets", admin=True)
+    def admin_ticket_list(self, ctx):
+        status = str(ctx["query"].get("status") or "")
+        return {"ok": True, "data": {"tickets": tickets.list_admin(status)}}
+
+    @route("GET", r"/api/admin/tickets/(\d+)", admin=True)
+    def admin_ticket_detail(self, ctx, tid):
+        item = tickets.get(int(tid))
+        if not item:
+            raise ApiError("工单不存在", 404, "not_found")
+        return {"ok": True, "data": item}
+
+    @route("POST", r"/api/admin/tickets/(\d+)/reply", admin=True)
+    def admin_ticket_reply(self, ctx, tid):
+        try:
+            item = tickets.add_reply(int(tid), int(self.user["id"]), "admin",
+                                     str(ctx["body"].get("body") or ""))
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_reply")
+        # 回复 + 给用户发站内消息提醒
+        try:
+            messages.send(self.user["id"], int(item["user_id"]), f"工单回复：{item['subject']}",
+                          str(ctx["body"].get("body") or "")[:2000])
+        except Exception:
+            pass
+        return {"ok": True, "data": item}
+
+    @route("POST", r"/api/admin/tickets/(\d+)/close", admin=True)
+    def admin_ticket_close(self, ctx, tid):
+        try:
+            item = tickets.close(int(tid), int(self.user["id"]))
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, "bad_close")
+        return {"ok": True, "data": item}
+
     @route("POST", r"/api/auth/delete")
     def delete_self(self, ctx):
         """用户主动注销账号：校验密码 + 二次确认，清理任务缓存后释放用户名。"""
@@ -2718,6 +2787,8 @@ class App:
             "balance": payments.money(wallet.balance(user["id"])),
             "pending_orders": pending_own,
             "unread_messages": messages.unread_count(user["id"]),
+            "pending_tickets": tickets.pending_count() if user.get("role") == "admin" else 0,
+            "ticket_replies": tickets.unread_for_user(user["id"]),
             "pending_orders_review": pending_review,
             "voucher_count": grants.count_owned(user["id"]),
             "voucher_total": grants.count_all(user["id"]),
