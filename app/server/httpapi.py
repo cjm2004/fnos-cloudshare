@@ -43,7 +43,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.22.0"
+API_VERSION = "1.22.2"
 
 
 class ApiError(Exception):
@@ -468,6 +468,7 @@ class App:
             mode = settings.get("register_mode", "invite")
             if mode == "closed":
                 raise ApiError("本站未开放注册，请联系管理员", 403, "register_closed")
+            self._registration_consent(ctx["body"], settings)
             if mode == "invite":
                 invite_code = str(ctx["body"].get("invite_code") or "").strip().upper()
                 if not invite_code:
@@ -494,14 +495,17 @@ class App:
             defaults.update({k: v for k, v in preset.items() if v is not None})
             username = self._unique_username(addr.split("@", 1)[0])
             now = int(time.time())
+            password_hash = hash_password(secrets.token_urlsafe(24))
             try:
                 with db.db() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    consent_version = self._registration_consent(ctx["body"], db.all_settings(conn))
                     cur = conn.execute(
                         "INSERT INTO users(username,password_hash,role,created_at,email,"
                         "email_verified,allowed_providers,quota_bytes,egress_bytes,quota_days,"
                         "quota_anchor_at,speed_kbps,max_tasks,retention_days,note) "
                         "VALUES (?,?,'user',?,?,1,?,?,?,?,?,?,?,?,?)",
-                        (username, hash_password(secrets.token_urlsafe(24)), now, addr,
+                        (username, password_hash, now, addr,
                          json.dumps(defaults["allowed_providers"], ensure_ascii=False),
                          int(defaults["quota_bytes"]), int(defaults["egress_bytes"]),
                          int(defaults["quota_days"]), now,
@@ -511,6 +515,10 @@ class App:
                     if invite:
                         conn.execute("UPDATE invites SET used=used+1 WHERE code=?",
                                      (invite["code"],))
+                    if consent_version is not None:
+                        conn.execute("INSERT INTO legal_acceptances(user_id,version,at) VALUES (?,?,?)",
+                                     (user_id, consent_version, now))
+                    conn.commit()
             except Exception as exc:
                 if "UNIQUE" in str(exc).upper():
                     raise ApiError("该邮箱已被注册", 409, "email_taken")
@@ -595,6 +603,18 @@ class App:
         db.audit("auth.password", "", actor_id=self.user["id"], actor_name=self.user["username"])
         return {"ok": True}
 
+    @staticmethod
+    def _registration_consent(body, settings) -> int | None:
+        docs = legal.documents(settings)
+        if not docs["enabled"]:
+            return None
+        if body.get("legal_agreed") is not True:
+            raise ApiError("请先阅读并同意用户协议和隐私政策", 400, "legal_required")
+        version = body.get("legal_version")
+        if type(version) is not int or version != docs["version"]:
+            raise ApiError("协议版本已变化，请重新阅读并同意", 409, "version_changed")
+        return version
+
     @route("POST", r"/api/auth/register", auth=False)
     def register(self, ctx):
         settings = db.all_settings()
@@ -602,6 +622,7 @@ class App:
         if mode == "closed":
             raise ApiError("本站暂未开放注册", 403, "register_closed")
         body = ctx["body"]
+        self._registration_consent(body, settings)
         username = str(body.get("username") or "").strip()
         password = str(body.get("password") or "")
         invite_code = str(body.get("invite_code") or "").strip().upper()
@@ -658,13 +679,16 @@ class App:
         }
         defaults.update({k: v for k, v in preset.items() if v is not None})
         now = int(time.time())
+        password_hash = hash_password(password)
         try:
             with db.db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                legal_version = self._registration_consent(body, db.all_settings(conn))
                 cur = conn.execute(
                     "INSERT INTO users(username,password_hash,role,created_at,allowed_providers,"
                     "quota_bytes,egress_bytes,quota_days,quota_anchor_at,speed_kbps,max_tasks,"
                     "retention_days,note,email,email_verified) VALUES (?,?,'user',?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (username, hash_password(password), now,
+                    (username, password_hash, now,
                      json.dumps(defaults["allowed_providers"], ensure_ascii=False),
                      int(defaults["quota_bytes"]), int(defaults["egress_bytes"]),
                      int(defaults["quota_days"]), now,
@@ -674,6 +698,11 @@ class App:
                 user_id = cur.lastrowid
                 if invite:
                     conn.execute("UPDATE invites SET used=used+1 WHERE code=?", (invite["code"],))
+                if legal_version is not None:
+                    conn.execute(
+                        "INSERT INTO legal_acceptances(user_id,version,at) VALUES (?,?,?)",
+                        (user_id, legal_version, now))
+                conn.commit()
         except Exception as exc:
             if "UNIQUE" in str(exc).upper():
                 raise ApiError("用户名已被占用", 409, "username_taken")
@@ -682,6 +711,8 @@ class App:
         token = self._new_session(user_id, ctx["ip"], ctx["ua"])
         self.extra_headers.append(("Set-Cookie", self._session_cookie(token)))
         db.audit("auth.register", username, actor_id=user_id, actor_name=username, ip=ctx["ip"])
+        if legal_version is not None:
+            db.audit("legal.accept", f"v{legal_version}", actor_id=user_id, actor_name=username, ip=ctx["ip"])
         return {"ok": True, "data": self._me_payload(user)}
 
     @route("POST", r"/api/auth/email/bind")
@@ -884,15 +915,13 @@ class App:
         if detected and detected in ("quark", "baidu", "pan123"):
             if not (detected == "baidu" and provider == "baidu_fnos"):
                 provider = detected
-        if provider not in services.user_providers(self.user):
-            raise ApiError("你当前没有使用该网盘的权限", 403, "provider_forbidden")
-        # A Baidu share can be served either by a cookie account or by the
-        # fnOS linked account.  If only the linked account is configured,
-        # transparently use it for links pasted into the quick box.
-        if (provider == "baidu" and not db.first_account("baidu")
-                and "baidu_fnos" in services.user_providers(self.user)
+        allowed_providers = services.user_providers(self.user)
+        if (provider == "baidu" and "baidu_fnos" in allowed_providers
+                and ("baidu" not in allowed_providers or not db.first_account("baidu"))
                 and db.first_account("baidu_fnos")):
             provider = "baidu_fnos"
+        if provider not in allowed_providers:
+            raise ApiError("你当前没有使用该网盘的权限", 403, "provider_forbidden")
         active = self._active_task_count()
         max_tasks = int(services.effective_limits(self.user)["max_tasks"] or 0)
         if max_tasks > 0 and active >= max_tasks:
@@ -999,6 +1028,7 @@ class App:
                 for e in entries if e["isdir"]]
         return {"ok": True, "data": {"path": path, "dirs": dirs, "files": out}}
 
+    @route("HEAD", r"/api/files/([A-Za-z0-9]+)/download")
     @route("GET", r"/api/files/([A-Za-z0-9]+)/download")
     def download_file(self, ctx, file_id):
         row = db.file_by_id(file_id)
@@ -1009,14 +1039,16 @@ class App:
             raise ApiError("文件尚未就绪或已过期", 404, "not_ready")
         if task["user_id"] != self.user["id"] and self.user["role"] != "admin":
             raise ApiError("无权访问该文件", 403, "forbidden")
-        self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
-        root = Path(task["storage_path"]).resolve() if task["storage_path"] else worker.storage_base() / "tasks" / task["id"]
+        root = worker.task_directory(task)
         path = (root / row["relpath"]).resolve()
         if not within(root, path) or not path.is_file():
             raise ApiError("本地文件缺失，可能已被清理", 404, "missing")
+        if ctx["handler"].command != "HEAD":
+            self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
         self._send_file(ctx["handler"], task, row, path, self.user)
         return STREAMED
 
+    @route("HEAD", r"/api/tasks/([A-Za-z0-9]+)/download")
     @route("GET", r"/api/tasks/([A-Za-z0-9]+)/download")
     def download_task(self, ctx, task_id):
         """Single-file tasks download the original file; folders fall back to ZIP."""
@@ -1026,13 +1058,14 @@ class App:
         rows = [r for r in db.files_for_task(task_id) if r["status"] == "done"]
         if not rows:
             raise ApiError("没有可下载的文件", 404, "empty")
-        self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
         if len(rows) == 1:
             row = rows[0]
-            root = Path(task["storage_path"]).resolve() if task["storage_path"] else worker.storage_base() / "tasks" / task["id"]
+            root = worker.task_directory(task)
             path = (root / row["relpath"]).resolve()
             if not within(root, path) or not path.is_file():
                 raise ApiError("本地文件缺失，可能已被清理", 404, "missing")
+            if ctx["handler"].command != "HEAD":
+                self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
             self._send_file(ctx["handler"], task, row, path, self.user)
             return STREAMED
         # Multiple files: use the existing streaming ZIP endpoint.
@@ -1043,21 +1076,22 @@ class App:
         handler.end_headers()
         return STREAMED
     
+    @route("HEAD", r"/api/tasks/([A-Za-z0-9]+)/zip")
     @route("GET", r"/api/tasks/([A-Za-z0-9]+)/zip")
     def download_zip(self, ctx, task_id):
-        self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
         task = self._owned_task(task_id)
         if task["status"] != "ready":
             raise ApiError("任务尚未就绪", 400, "not_ready")
-        root = Path(task["storage_path"]).resolve()
         rows = db.files_for_task(task_id)
         files = [r for r in rows if r["status"] == "done"]
         if not files:
             raise ApiError("没有可打包的文件", 404, "empty")
-        total = sum(int(r["size"] or 0) for r in files)
+        zip_stream = ZipStream([dict(r) for r in files], worker.task_directory(task))
+        if not zip_stream.file_count:
+            raise ApiError("本地文件缺失，可能已被清理", 404, "missing")
         if ctx["handler"].command != "HEAD":
-            prov = "baidu" if (task.get("provider") == "baidu_fnos") else (task.get("provider") or "")
-            self._check_egress(total, provider=prov)
+            self._check_egress(zip_stream.total_bytes, provider=task.get("provider") or "")
+            self._enforce_ip_limit(ctx, "download", "limit_ip_downloads", "下载")
         archive = f"{safe_filename(task['title'])}.zip"
         handler = ctx["handler"]
         handler.send_response(200)
@@ -1065,7 +1099,7 @@ class App:
         handler.send_header("Content-Disposition", _disposition(archive))
         handler.send_header("Cache-Control", "no-store")
         handler.send_header("X-Content-Type-Options", "nosniff")
-        handler.send_header("Transfer-Encoding", "chunked")
+        handler.send_header("Content-Length", str(zip_stream.total_bytes))
         handler.send_header("Connection", "close")
         handler.end_headers()
         handler.close_connection = True
@@ -1076,20 +1110,15 @@ class App:
         sent = 0
         started = int(time.time())
         try:
-            gen = ZipStream(
-                [{"relpath": r["relpath"], "name": r["relpath"].rsplit("/", 1)[-1]} for r in files],
-                root,
-            ).generate()
-            for chunk in gen:
+            for chunk in zip_stream.generate():
                 if not chunk:
                     continue
                 services.THROTTLE.wait(self.user["id"], kbps, len(chunk))
-                _sendall(handler, f"{len(chunk):X}\r\n".encode("ascii") + chunk + b"\r\n")
+                _sendall(handler, chunk)
                 sent += len(chunk)
-            _sendall(handler, b"0\r\n\r\n")
             handler.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except OSError as exc:
+            log.warning("ZIP download interrupted after %s bytes: %s", sent, exc)
         finally:
             self._log_download(self.user, task, None, sent, ctx, started)
         return STREAMED
@@ -1497,7 +1526,10 @@ class App:
             raise ApiError("用户不存在", 404, "not_found")
         if user["id"] == self.user["id"]:
             raise ApiError("不能删除自己", 400, "self")
-        with db.db() as conn:
+        with db.write_transaction() as conn:
+            tickets.delete_user_data(conn, user["id"])
+            conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+            conn.execute("DELETE FROM messages WHERE sender_id=? OR receiver_id=?", (user["id"], user["id"]))
             count = conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id=?", (user["id"],)).fetchone()[0]
             if count:
                 # Keep the row so历史任务 still resolve, but free the username
@@ -1506,14 +1538,13 @@ class App:
                 conn.execute(
                     "UPDATE users SET enabled=0, deleted=1, username=?, plan_id=0,"
                     " plan_name='', plan_expires_at=0 WHERE id=?", (freed, user["id"]))
-                conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
-                db.audit("user.delete", f"{user['username']} -> {freed}",
-                         actor_id=self.user["id"], actor_name=self.user["username"])
-                return {"ok": True, "data": {"deleted": True, "renamed": freed,
-                                             "message": "账号已删除；因存在历史任务，记录保留为「已删除」状态，用户名已释放"}}
-            conn.execute("DELETE FROM users WHERE id=?", (user["id"],))
+            else:
+                conn.execute("DELETE FROM users WHERE id=?", (user["id"],))
         db.audit("user.delete", user["username"], actor_id=self.user["id"],
                  actor_name=self.user["username"])
+        if count:
+            return {"ok": True, "data": {"deleted": True, "renamed": freed,
+                                         "message": "账号已删除；因存在历史任务，记录保留为「已删除」状态，用户名已释放"}}
         return {"ok": True}
 
     # ------------------------------------------------------------------
@@ -1545,9 +1576,20 @@ class App:
         try:
             item = tickets.add_reply(int(tid), int(self.user["id"]), "user",
                                      str(ctx["body"].get("body") or ""))
+        except tickets.TicketNotFound as exc:
+            raise ApiError(str(exc), 404, "not_found")
         except ValueError as exc:
             raise ApiError(str(exc), 400, "bad_reply")
         return {"ok": True, "data": item}
+
+    @route("POST", r"/api/tickets/(\d+)/read")
+    def ticket_mark_read(self, ctx, tid):
+        reply_id = ctx["body"].get("reply_id")
+        if type(reply_id) is not int or not 0 <= reply_id < 2**63:
+            raise ApiError("回复编号无效", 400, "bad_reply")
+        if not tickets.mark_read(int(tid), int(self.user["id"]), reply_id):
+            raise ApiError("工单不存在", 404, "not_found")
+        return {"ok": True}
 
     @route("GET", r"/api/admin/tickets", admin=True)
     def admin_ticket_list(self, ctx):
@@ -1613,8 +1655,9 @@ class App:
             except Exception:
                 pass
 
-        with db.db() as conn:
+        with db.write_transaction() as conn:
             task_count = conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id=?", (uid,)).fetchone()[0]
+            tickets.delete_user_data(conn, uid)
             # 清掉与账号强相关的数据（任务行保留以便历史可追溯）
             for table in ("usage_ledger", "usage_charges", "download_logs", "grants",
                           "checkins", "lottery_records", "user_plans", "legal_acceptances",
@@ -1924,6 +1967,11 @@ class App:
     # ------------------------------------------------------------------
     # internal helpers
     # ------------------------------------------------------------------
+    @route("GET", r"/api/legal/registration", auth=False)
+    def registration_legal_docs(self, ctx):
+        docs = legal.documents()
+        return {"ok": True, "data": docs if docs["enabled"] else {"enabled": False}}
+
     @route("GET", r"/api/legal")
     def legal_docs(self, ctx):
         return {"ok": True, "data": legal.status(self.user)}
@@ -1948,7 +1996,7 @@ class App:
 
     @route("PUT", r"/api/admin/legal", admin=True)
     def admin_legal_save(self, ctx):
-        docs = legal.save(db.all_settings(), ctx["body"])
+        docs = legal.save(ctx["body"])
         db.audit("legal.update", f"v{docs['version']}", actor_id=self.user["id"],
                  actor_name=self.user["username"])
         return {"ok": True, "data": docs}
@@ -2071,9 +2119,9 @@ class App:
     # ------------------------------------------------------------------
     # plans & payments
     # ------------------------------------------------------------------
-    def _pay_channels(self) -> list[str]:
-        settings = db.all_settings()
-        if not settings.get("plans_enabled"):
+    def _pay_channels(self, *, topup=False, settings=None) -> list[str]:
+        settings = settings if settings is not None else db.all_settings()
+        if not topup and not settings.get("plans_enabled"):
             return []
         channels = []
         if settings.get("pay_manual_enabled", True):
@@ -2084,7 +2132,7 @@ class App:
         if settings.get("pay_wxpay_enabled") and settings.get("pay_wxpay_app_id") \
                 and settings.get("pay_wxpay_mch_id") and settings.get("pay_wxpay_api_key"):
             channels.append("wxpay")
-        if wallet.balance(self.user["id"]) > 0:
+        if not topup and wallet.balance(self.user["id"]) > 0:
             channels.append("balance")
         return channels
 
@@ -2133,6 +2181,7 @@ class App:
             "balance": payments.money(wallet.balance(self.user["id"])),
             "txns": wallet.txns(self.user["id"], 50),
             "pending_topups": [plans.order_json(o) for o in pending],
+            "channels": self._pay_channels(topup=True),
         }}
 
     @route("POST", r"/api/wallet/topup")
@@ -2144,10 +2193,8 @@ class App:
         except (TypeError, ValueError):
             raise ApiError("金额格式不正确", 400, "bad_amount")
         channel = str(body.get("channel") or "manual")
-        if channel not in ("manual", "alipay", "wxpay", "balance"):
-            raise ApiError("不支持的支付方式", 400, "bad_channel")
-        if channel == "balance":
-            raise ApiError("充值不能用余额支付", 400, "bad_channel")
+        if channel not in self._pay_channels(topup=True, settings=settings):
+            raise ApiError("该充值方式暂不可用", 400, "channel_unavailable")
         try:
             order = wallet.create_topup(self.user["id"], cents, channel)
         except ValueError as exc:
@@ -2313,16 +2360,18 @@ class App:
     def admin_refunds(self, ctx):
         return {"ok": True, "data": wallet.list_refunds(None, 200)}
 
-    @route("POST", r"/api/admin/refunds/(\d+)/(approve|reject)", admin=True)
+    @route("POST", r"/api/admin/refunds/(\d+)/(approve|reject|confirm)", admin=True)
     def admin_refund_handle(self, ctx, refund_id, action):
         note = str(ctx["body"].get("note") or "")
         try:
-            item = wallet.handle_refund(int(refund_id), action == "approve", note, self.user["id"])
+            item = wallet.handle_refund(int(refund_id), action != "reject", note, self.user["id"],
+                                        confirm_external=(action == "confirm"))
         except ValueError as exc:
             raise ApiError(str(exc), 400, "bad_refund")
         try:
-            messages.send_refund_notice(int(item["user_id"]), item["order_no"],
-                                        item["amount"], item["status"], note)
+            if item["status"] in ("approved", "rejected"):
+                messages.send_refund_notice(int(item["user_id"]), item["order_no"],
+                                            item["amount"], item["status"], note)
         except Exception:
             pass
         return {"ok": True, "data": item}
@@ -2339,8 +2388,13 @@ class App:
         if action == "cancel":
             plans.close_order(order_no)
             return {"ok": True}
-        plans.mark_paid(order_no, trade_no=f"admin:{self.user['id']}")
-        return {"ok": True, "data": plans.order_json(plans.get_order(order_no))}
+        try:
+            result = plans.mark_paid(order_no, trade_no=f"admin:{self.user['id']}")
+        except ValueError as exc:
+            raise ApiError(str(exc), 409, "settlement_failed")
+        if not result or result["status"] != "paid":
+            raise ApiError("该订单无法确认到账", 409, "settlement_failed")
+        return {"ok": True, "data": result}
 
     @route("POST", r"/api/orders")
     def create_order(self, ctx):
@@ -2365,19 +2419,12 @@ class App:
             quantity = 1
         quantity = max(1, min(99, quantity))
         plan = plans.plan_json(row)
-        total_cents = int(row["price_cents"] or 0) * quantity
         if channel == "balance":
-            if wallet.balance(self.user["id"]) < total_cents:
-                raise ApiError("余额不足，请先充值", 400, "insufficient_balance")
-            order = plans.create_order(self.user, row, "balance", quantity=quantity)
             try:
-                wallet.debit(self.user["id"], int(order["amount_cents"] or 0), "purchase",
-                             note=f"购买 {plan['name']}", ref=order["order_no"])
-            except ValueError:
-                plans.close_order(order["order_no"])
-                raise ApiError("余额不足，请先充值", 400, "insufficient_balance")
-            plans.mark_paid(order["order_no"], trade_no="balance")
-            return {"ok": True, "data": plans.order_json(plans.get_order(order["order_no"]))}
+                order = plans.purchase_with_balance(self.user, row, quantity=quantity)
+            except ValueError as exc:
+                raise ApiError(str(exc), 400, "purchase_failed")
+            return {"ok": True, "data": order}
         order = plans.create_order(self.user, row, channel, quantity=quantity)
         notify_base = self._notify_base(ctx)
         try:
@@ -2642,14 +2689,14 @@ class App:
             cur = conn.execute(
                 "INSERT INTO plans(name,subtitle,price_cents,duration_days,quota_bytes,"
                 "quota_days,egress_bytes,egress_days,speed_kbps,max_tasks,retention_days,"
-                "allowed_providers,features,badge,enabled,sort,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "allowed_providers,features,badge,category,enabled,sort,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (values["name"], values["subtitle"], values["price_cents"],
                  values["duration_days"], values["quota_bytes"], values["quota_days"],
                  values["egress_bytes"], values["egress_days"], values["speed_kbps"],
                  values["max_tasks"], values["retention_days"],
                  json.dumps(values["allowed_providers"], ensure_ascii=False),
-                 json.dumps(values["features"], ensure_ascii=False), values["badge"],
+                  json.dumps(values["features"], ensure_ascii=False), values["badge"], values["category"],
                  int(values["enabled"]), values["sort"], now, now))
             plan_id = cur.lastrowid
         db.audit("plan.create", values["name"], actor_id=self.user["id"],
@@ -2718,7 +2765,12 @@ class App:
         order = plans.get_order(order_no)
         if not order:
             raise ApiError("订单不存在", 404, "not_found")
-        result = plans.mark_paid(order_no, trade_no="MANUAL", raw="marked by admin")
+        try:
+            result = plans.mark_paid(order_no, trade_no="MANUAL", raw="marked by admin")
+        except ValueError as exc:
+            raise ApiError(str(exc), 409, "settlement_failed")
+        if not result or result["status"] != "paid":
+            raise ApiError("该订单无法确认收款", 409, "settlement_failed")
         db.audit("order.manual_paid", order_no, actor_id=self.user["id"],
                  actor_name=self.user["username"])
         return {"ok": True, "data": result}
@@ -2967,6 +3019,8 @@ class App:
 
     def _check_egress(self, need: int, provider: str = "") -> None:
         """Download (NAS→user) quota gate."""
+        if need <= 0:
+            return
         prov = "baidu" if provider == "baidu_fnos" else (provider or None)
         limits = services.effective_limits(self.user, provider=prov)
         quota = int(limits["egress_quota_bytes"] or 0)
@@ -2985,7 +3039,7 @@ class App:
         start, end = 0, size - 1
         status = 200
         range_header = handler.headers.get("Range", "")
-        if range_header:
+        if handler.command != "HEAD" and range_header:
             parsed = parse_range(range_header, size)
             if parsed:
                 start, end = parsed
@@ -3034,17 +3088,13 @@ class App:
                       ctx: dict, started: int) -> None:
         try:
             now = int(time.time())
-            duration = max(1, now - int(started))
             with db.db() as conn:
-                conn.execute(
-                    "INSERT INTO download_logs(user_id,task_id,file_id,bytes,ip,ua,created_at,completed,"
-                    "duration_ms,speed_bps) VALUES (?,?,?,?,?,?,?,1,?,?)",
-                    (user["id"], task["id"], row["id"] if row else "",
-                     int(sent), ctx.get("ip", "")[:64], ctx.get("ua", "")[:200],
-                     now, duration * 1000, int(sent / duration)),
-                )
+                services.record_download(conn, user["id"], task["id"], row["id"] if row else "",
+                                         int(sent), provider=task.get("provider") or "",
+                                         ip=ctx.get("ip", "")[:64], ua=ctx.get("ua", "")[:200],
+                                         now=now, started=started)
         except Exception:
-            pass
+            log.exception("Unable to account for download task %s", task["id"])
 
     def dispatch_ok(self, handler, data: Any) -> None:
         self._json(handler, {"ok": True, "data": data})

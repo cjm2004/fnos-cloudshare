@@ -182,10 +182,13 @@ def _execute(task_id: str) -> None:
             return
 
         total = prepared.total_bytes
-        if not prepared.files or total <= 0:
+        if not prepared.files:
             _fail(task, "分享中没有可下载的文件", "empty")
             _cleanup_remote(provider, prepared)
             return
+        # Some providers use zero for unknown lengths as well as empty files.
+        # Do not allow a task admitted at zero size to transfer unreserved bytes.
+        empty_only = total == 0
         if _cancelled(task_id):
             _cancel(task)
             _cleanup_remote(provider, prepared)
@@ -198,7 +201,7 @@ def _execute(task_id: str) -> None:
         quota = int(limits["quota_bytes"] or 0)
         remaining = int(limits["remaining_bytes"] or 0)
         reserved = db.reserved_bytes(user["id"])
-        if quota > 0 and remaining - reserved < total:
+        if total > 0 and quota > 0 and remaining - reserved < total:
             remain = max(0, remaining - reserved)
             _fail(task, f"超出转存容量：本任务 {human_size(total)}，剩余 {human_size(remain)}",
                   "quota")
@@ -254,7 +257,7 @@ def _execute(task_id: str) -> None:
                 continue
             part = dest.with_name(dest.name + ".part")
             offset = part.stat().st_size if part.exists() else 0
-            if offset > remote.size > 0:
+            if offset > 0 and (empty_only or 0 < remote.size < offset):
                 part.unlink(missing_ok=True)
                 offset = 0
             _mark_file(row["id"], "downloading", offset, remote.size)
@@ -274,30 +277,26 @@ def _execute(task_id: str) -> None:
                 ok = _download(
                     provider, remote, part, offset, task_id, row["id"],
                     lambda current, base=done_bytes: _bump(task_id, base + current),
+                    empty_only=empty_only,
                 )
             if not ok:
                 _cleanup_remote(provider, prepared)
                 return
-            if remote.size and part.stat().st_size != remote.size:
+            expected_size = 0 if empty_only else remote.size
+            if (empty_only or expected_size) and part.stat().st_size != expected_size:
+                if empty_only:
+                    part.unlink(missing_ok=True)
                 _fail(task, f"文件大小校验失败：{remote.relpath}", "size")
                 _cleanup_remote(provider, prepared)
                 return
             os.replace(part, dest)
-            done_bytes += remote.size
-            _mark_file(row["id"], "done", remote.size, remote.size)
+            done_bytes += expected_size
+            _mark_file(row["id"], "done", expected_size, expected_size)
             _bump(task_id, done_bytes, force=True)
 
         # Finalise -------------------------------------------------------
-        try:
-            charges.split(user, _plan_row_for(user), total, provider=task.get("provider") or "")
-        except Exception:
-            log.exception("quota charge failed for %s", task_id)
+        charges.record_ingress(user["id"], task_id, total, provider=task.get("provider") or "")
         with db.db() as conn:
-            conn.execute(
-                "INSERT OR IGNORE INTO usage_ledger(user_id,task_id,bytes,created_at) "
-                "VALUES (?,?,?,?)",
-                (user["id"], task_id, total, int(time.time())),
-            )
             for f in conn.execute("SELECT id,size,status FROM files WHERE task_id=?", (task_id,)):
                 if f["status"] != "done":
                     conn.execute("UPDATE files SET status='done',downloaded=size WHERE id=?",
@@ -356,7 +355,7 @@ PARALLEL_PARTS = 4                     # 每文件连接数
 
 
 def _download(provider, remote: RemoteFile, part: Path, offset: int, task_id: str,
-              file_id: str, on_progress) -> bool:
+              file_id: str, on_progress, *, empty_only: bool = False) -> bool:
     # 大文件全新下载用多连接分片，突破单连接限速
     if offset == 0 and remote.size >= PARALLEL_MIN_SIZE and hasattr(provider, "open"):
         if _download_parallel(provider, remote, part, task_id, on_progress):
@@ -364,7 +363,8 @@ def _download(provider, remote: RemoteFile, part: Path, offset: int, task_id: st
         # 分片失败则回退单线程（清掉残留）
         for tmp in part.parent.glob(part.name + ".p*"):
             tmp.unlink(missing_ok=True)
-    return _download_sequential(provider, remote, part, offset, task_id, on_progress)
+    return _download_sequential(provider, remote, part, offset, task_id, on_progress,
+                                empty_only=empty_only)
 
 
 def _download_parallel(provider, remote: RemoteFile, part: Path, task_id: str, on_progress) -> bool:
@@ -438,7 +438,7 @@ def _download_parallel(provider, remote: RemoteFile, part: Path, task_id: str, o
 
 
 def _download_sequential(provider, remote: RemoteFile, part: Path, offset: int, task_id: str,
-                         on_progress) -> bool:
+                         on_progress, *, empty_only: bool = False) -> bool:
     attempts = 3
     for attempt in range(attempts):
         if _cancelled(task_id):
@@ -446,6 +446,13 @@ def _download_sequential(provider, remote: RemoteFile, part: Path, offset: int, 
         stream = None
         try:
             stream = provider.open(remote, offset)
+            if empty_only:
+                if stream.read(1):
+                    _fail(db.task_by_id(task_id) or {},
+                          f"文件大小校验失败：{remote.relpath}", "size")
+                    return False
+                with open(part, "wb"):
+                    return True
             with open(part, "ab") as fh:
                 last = time.time()
                 while True:
@@ -501,17 +508,6 @@ def _mark_file(file_id: str, status: str, downloaded: int, size: int) -> None:
 def _cancelled(task_id: str) -> bool:
     task = db.task_by_id(task_id)
     return not task or task["status"] in ("canceled", "deleted", "failed")
-
-
-def _plan_row_for(user: dict) -> dict | None:
-    if not user.get("plan_id"):
-        return None
-    try:
-        with db.db() as conn:
-            row = conn.execute("SELECT * FROM plans WHERE id=?", (int(user["plan_id"]),)).fetchone()
-        return dict(row) if row else None
-    except Exception:
-        return None
 
 
 def _mark_account_error(account: dict | None, code: str, message: str) -> None:

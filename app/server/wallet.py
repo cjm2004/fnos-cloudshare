@@ -1,7 +1,6 @@
 """用户余额、充值订单与退款申请。"""
 from __future__ import annotations
 
-import secrets
 import time
 from typing import Any
 
@@ -25,28 +24,32 @@ def _write_txn(conn, user_id: int, kind: str, amount: int, note: str = "", ref: 
     return after
 
 
-def credit(user_id: int, cents: int, kind: str = "topup", note: str = "", ref: str = "") -> int:
+def credit(user_id: int, cents: int, kind: str = "topup", note: str = "", ref: str = "", *, conn=None) -> int:
     cents = int(cents)
     if cents <= 0:
         raise ValueError("金额必须大于 0")
-    with db.db() as conn:
-        conn.execute("UPDATE users SET balance_cents = balance_cents + ? WHERE id=?",
-                     (cents, user_id))
-        after = _write_txn(conn, user_id, kind, cents, note, ref)
-    db.audit("wallet.credit", f"uid {user_id} +{payments.money(cents)}", actor_id=user_id)
+    with db.write_transaction(conn) as tx:
+        if not tx.execute("UPDATE users SET balance_cents=balance_cents+? WHERE id=? AND deleted=0",
+                          (cents, user_id)).rowcount:
+            raise ValueError("用户不存在")
+        after = _write_txn(tx, user_id, kind, cents, note, ref)
+    if conn is None:
+        db.audit("wallet.credit", f"uid {user_id} +{payments.money(cents)}", actor_id=user_id)
     return after
 
 
-def debit(user_id: int, cents: int, kind: str = "purchase", note: str = "", ref: str = "") -> int:
+def debit(user_id: int, cents: int, kind: str = "purchase", note: str = "", ref: str = "", *, conn=None) -> int:
     cents = int(cents)
-    with db.db() as conn:
-        row = conn.execute("SELECT balance_cents FROM users WHERE id=?", (user_id,)).fetchone()
-        if not row or int(row[0] or 0) < cents:
+    if cents < 0:
+        raise ValueError("金额不能为负数")
+    with db.write_transaction(conn) as tx:
+        if not tx.execute("UPDATE users SET balance_cents=balance_cents-? "
+                          "WHERE id=? AND deleted=0 AND balance_cents>=?",
+                          (cents, user_id, cents)).rowcount:
             raise ValueError("余额不足")
-        conn.execute("UPDATE users SET balance_cents = balance_cents - ? WHERE id=?",
-                     (cents, user_id))
-        after = _write_txn(conn, user_id, kind, -cents, note, ref)
-    db.audit("wallet.debit", f"uid {user_id} -{payments.money(cents)}", actor_id=user_id)
+        after = _write_txn(tx, user_id, kind, -cents, note, ref)
+    if conn is None:
+        db.audit("wallet.debit", f"uid {user_id} -{payments.money(cents)}", actor_id=user_id)
     return after
 
 
@@ -147,6 +150,7 @@ def refund_json(row, username: str = "") -> dict[str, Any]:
         "admin_note": row["admin_note"] or "",
         "created_at": int(row["created_at"] or 0),
         "handled_at": int(row["handled_at"] or 0),
+        "payout_confirmed_at": int(row["payout_confirmed_at"] or 0),
     }
 
 
@@ -156,28 +160,24 @@ def request_refund(user_id: int, order_no: str, reason: str,
     if len(reason) < 2:
         raise ValueError("请填写退款理由")
     refund_method = str(refund_method or "balance")
-    with db.db() as conn:
-        order_row = conn.execute("SELECT * FROM orders WHERE order_no=?", (order_no,)).fetchone()
-    if not order_row:
-        raise ValueError("订单不存在")
-    allowed = {m["v"] for m in refund_methods(dict(order_row), db.all_settings())}
-    if refund_method not in allowed:
-        if refund_method == "original":
-            raise ValueError("该订单不支持原路退回（支付渠道未配置），请选择退至余额或收款码")
-        raise ValueError("退款方式无效")
     qr_account = str(qr_account or "").strip()
     if refund_method == "qr" and not qr_account:
         raise ValueError("请上传收款码或填写收款账号")
-    with db.db() as conn:
-        order = conn.execute("SELECT * FROM orders WHERE order_no=?", (order_no,)).fetchone()
-        if not order or int(order["user_id"]) != user_id:
+    with db.write_transaction() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE order_no=? AND user_id=?",
+                             (order_no, user_id)).fetchone()
+        if not order:
             raise ValueError("订单不存在")
+        allowed = {m["v"] for m in refund_methods(dict(order), db.all_settings(conn))}
+        if refund_method not in allowed:
+            raise ValueError("退款方式无效或该订单不支持此方式")
         if order["kind"] != "plan":
             raise ValueError("充值订单不能申请退款")
         if order["status"] != "paid":
             raise ValueError("只有已支付的订单可以申请退款")
         exists = conn.execute(
-            "SELECT 1 FROM refunds WHERE order_no=? AND status IN ('pending','approved')",
+            "SELECT 1 FROM refunds WHERE order_no=? "
+            "AND status IN ('pending','awaiting_payout','approved','legacy_review')",
             (order_no,)).fetchone()
         if exists:
             raise ValueError("该订单已提交过退款申请")
@@ -199,7 +199,7 @@ def list_refunds(user_id: int | None = None, limit: int = 100, pending_only: boo
         where.append("r.user_id=?")
         args.append(user_id)
     if pending_only:
-        where.append("r.status='pending'")
+        where.append("r.status IN ('pending','awaiting_payout')")
     if where:
         sql += "WHERE " + " AND ".join(where) + " "
     sql += "ORDER BY r.id DESC LIMIT ?"
@@ -209,65 +209,49 @@ def list_refunds(user_id: int | None = None, limit: int = 100, pending_only: boo
     return [refund_json(r, r["username"] or "") for r in rows]
 
 
-def handle_refund(refund_id: int, approve: bool, note: str, actor_id: int) -> dict[str, Any]:
-    with db.db() as conn:
-        row = conn.execute("SELECT * FROM refunds WHERE id=?", (refund_id,)).fetchone()
+def handle_refund(refund_id: int, approve: bool, note: str, actor_id: int, *,
+                  confirm_external: bool = False) -> dict[str, Any]:
+    import plans
+    now = int(time.time())
+    with db.write_transaction() as conn:
+        row = conn.execute('SELECT * FROM refunds WHERE id=?', (refund_id,)).fetchone()
         if not row:
-            raise ValueError("申请不存在")
-        if row["status"] != "pending":
-            raise ValueError("该申请已处理")
-        status = "approved" if approve else "rejected"
-        conn.execute(
-            "UPDATE refunds SET status=?, admin_note=?, handled_at=?, handled_by=? WHERE id=?",
-            (status, str(note or "")[:200], int(time.time()), actor_id, refund_id))
-    method = row["refund_method"] if "refund_method" in row.keys() else "balance"
-    with db.db() as conn:
-        order_row = conn.execute("SELECT * FROM orders WHERE order_no=?", (row["order_no"],)).fetchone()
-    allowed = {m["v"] for m in refund_methods(dict(order_row) if order_row else {}, db.all_settings())}
-    if approve and method not in allowed:
-        raise ValueError(
-            f"该订单不支持「{REFUND_METHOD_LABEL.get(method, method)}」"
-            f"（支付渠道未配置或订单为余额支付），请改为"
-            f"「{'、'.join(REFUND_METHOD_LABEL[m] for m in allowed)}」后再批准")
-    revoked: dict[str, Any] = {}
-    if approve:
-        if method == "balance":
-            credit(int(row["user_id"]), int(row["amount_cents"] or 0), "refund",
-                   note=f"订单 {row['order_no']} 退款", ref=row["order_no"])
-        # 收回该订单授予的套餐权益（额度 / 下载流量 / 时长）
-        try:
-            import plans
-            revoked = plans.revoke_order(int(row["user_id"]), row["order_no"])
-        except Exception:
-            revoked = {}
-        if revoked:
-            try:
-                import messages
-                site = db.get_setting("site_name", "云盘共享")
-                def _fmt(b: int) -> str:
-                    if b >= 1073741824:
-                        return f"{b / 1073741824:.2f} GB"
-                    if b >= 1048576:
-                        return f"{b / 1048576:.1f} MB"
-                    if b >= 1024:
-                        return f"{b / 1024:.1f} KB"
-                    return f"{b} B"
-
-                parts = []
-                if revoked.get("quota_cut"):
-                    parts.append(f"转存容量 {_fmt(int(revoked['quota_cut']))}")
-                if revoked.get("egress_cut"):
-                    parts.append(f"下载流量 {_fmt(int(revoked['egress_cut']))}")
-                body = (f"订单 {row['order_no']} 的退款已处理，"
-                        f"退还 ¥{int(row['amount_cents'] or 0) / 100:.2f}。")
-                if parts:
-                    body += f" 该订单授予的{'、'.join(parts)}已同时收回。"
-                if revoked.get("cleared"):
-                    body += " 套餐权益已全部收回，如需继续使用请重新购买。"
-                messages.send(0, int(row["user_id"]), "退款已完成", body)
-            except Exception:
-                pass
-    db.audit("refund." + status, f"{row['order_no']}", actor_id=actor_id)
-    with db.db() as conn:
-        r = conn.execute("SELECT * FROM refunds WHERE id=?", (refund_id,)).fetchone()
-    return refund_json(r)
+            raise ValueError('申请不存在')
+        previous, method = row['status'], row['refund_method']
+        if confirm_external and (not approve or method not in ('qr', 'original')
+                                 or previous != 'awaiting_payout'):
+            raise ValueError('只有等待转账的外部退款可以确认付款')
+        if previous not in ('pending', 'awaiting_payout'):
+            raise ValueError('该申请已处理')
+        if previous == 'awaiting_payout' and not confirm_external:
+            raise ValueError('退款已进入外部转账流程，请核对后确认付款')
+        payout_at = 0
+        if not approve:
+            status = 'rejected'
+        else:
+            order = conn.execute('SELECT * FROM orders WHERE order_no=? AND user_id=?',
+                                 (row['order_no'], row['user_id'])).fetchone()
+            if not order or order['kind'] != 'plan' or order['status'] != 'paid':
+                raise ValueError('该订单不能退款')
+            if row['amount_cents'] != order['amount_cents'] or row['amount_cents'] < 0:
+                raise ValueError('退款金额与已支付订单不一致')
+            if not confirm_external:
+                allowed = {m['v'] for m in refund_methods(dict(order), db.all_settings(conn))}
+                if method not in allowed:
+                    raise ValueError('该订单当前不支持此退款方式')
+            if method != 'balance' and not confirm_external:
+                plans.validate_revoke_order(conn, row['user_id'], row['order_no'], now)
+                status = 'awaiting_payout'
+            else:
+                plans.revoke_order(row['user_id'], row['order_no'], conn=conn)
+                if method == 'balance' and row['amount_cents']:
+                    credit(row['user_id'], row['amount_cents'], 'refund',
+                           note=f"订单 {row['order_no']} 退款", ref=row['order_no'], conn=conn)
+                conn.execute("UPDATE orders SET status='refunded' WHERE order_no=?", (row['order_no'],))
+                status, payout_at = 'approved', now
+        conn.execute('UPDATE refunds SET status=?,admin_note=?,handled_at=?,handled_by=?,payout_confirmed_at=? '
+                     'WHERE id=?', (status, str(note or row['admin_note'] or '')[:200], now, actor_id,
+                                    payout_at, refund_id))
+        result = refund_json(conn.execute('SELECT * FROM refunds WHERE id=?', (refund_id,)).fetchone())
+    db.audit('refund.' + status, row['order_no'], actor_id=actor_id)
+    return result

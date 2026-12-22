@@ -1,178 +1,116 @@
-"""Quota bucket accounting for the ingress quota (网盘 → NAS).
-
-Buckets are charged in this order: 券 → 套餐 → 个人基础.
-
-* voucher usage is cumulative and stored on ``grants.bytes_used``;
-* plan usage is summed inside the plan's own cycle (``plans.quota_days``);
-* base usage is the remainder of the ledger inside the user's quota cycle.
-
-Every task writes one ``usage_charges`` row so base usage can be derived as
-``ledger - charges`` without touching historical rows.
-"""
+"""Persisted voucher and plan quota charges (网盘 → NAS and NAS → user)."""
 from __future__ import annotations
 
+import json
 import time
-from typing import Any
 
 import db
+import grants
 
 
 def plan_allows_provider(plan: dict | None, provider: str | None) -> bool:
-    """套餐声明的可用网盘是否包含该网盘；未声明 = 全部网盘。"""
     if not plan or not provider:
         return True
-    raw = plan.get("allowed_providers") if hasattr(plan, "get") else None
-    allowed: list[str] = []
-    if isinstance(raw, (list, tuple)):
-        allowed = [str(x) for x in raw]
-    elif isinstance(raw, str) and raw.strip():
+    allowed = plan.get('allowed_providers') or []
+    if isinstance(allowed, str):
         try:
-            import json
-            parsed = json.loads(raw)
-            if isinstance(parsed, list):
-                allowed = [str(x) for x in parsed]
-        except Exception:
-            allowed = []
-    if not allowed:
-        return True
-    if provider == "baidu_fnos":
-        provider = "baidu"
-    return provider in allowed or ("baidu_fnos" in allowed and provider == "baidu")
+            allowed = json.loads(allowed)
+        except ValueError:
+            return False
+    if not isinstance(allowed, (list, tuple)):
+        return False
+    normalize = lambda value: 'baidu' if value == 'baidu_fnos' else value
+    return not allowed or normalize(provider) in {normalize(value) for value in allowed}
 
 
-def _plan_cycle_days(user: dict, plan: dict | None) -> int:
-    """-1 = 一次性（不重置）, 0 = 跟随用户周期, N = 每 N 天。"""
-    try:
-        days = int((plan or {}).get("quota_days") or 0)
-    except (TypeError, ValueError):
-        days = 0
-    if days < 0:
-        return -1
-    if days == 0:
-        days = int(user.get("quota_days") or 0)
-    return max(0, days)
+def bucket(conn, user, plan, provider, family, now):
+    """Compute persisted usage of the one-off and recurring parts separately."""
+    active = bool(plan and plan_allows_provider(plan, provider))
+    plan_id = int(plan['id']) if active else 0
+    amount = int(plan.get(f'{family}_bytes') or 0) if active else 0
+    days = int(plan.get(f'{family}_days') or 0) if active else 0
+    once = int(plan.get(f'{family}_once', amount if days < 0 else 0)) if active else 0
+    cycle = int(plan.get(f'{family}_cycle', amount if days >= 0 else 0)) if active else 0
+    anchor = int(user.get('plan_started_at') or now)
+    if days > 0:
+        span = days * 86400
+        start = anchor + max(0, (now - anchor) // span) * span
+    elif days == 0:
+        start = max(anchor, db.quota_cycle_start(user, now, persist=False))
+    else:
+        start = anchor
+    table, ts = ('usage_charges', 'at') if family == 'quota' else ('download_logs', 'created_at')
+    # Untagged ingress is legacy usage. Untagged egress is counted conservatively
+    # only against a plan already active when the download occurred.
+    legacy = 'plan_bytes' if family == 'quota' else 'bytes'
+    once_used, cycle_used = conn.execute(
+        f'SELECT COALESCE(SUM(CASE WHEN {ts}>=? THEN '
+        f'COALESCE(plan_once_bytes, CASE WHEN ? THEN COALESCE(plan_bytes,{legacy}) ELSE 0 END) ELSE 0 END),0), '
+        f'COALESCE(SUM(CASE WHEN {ts}>=? THEN COALESCE(plan_bytes,{legacy}) - '
+        f'COALESCE(plan_once_bytes, CASE WHEN ? THEN COALESCE(plan_bytes,{legacy}) ELSE 0 END) ELSE 0 END),0) '
+        f'FROM {table} WHERE user_id=? AND {ts}>=? AND (plan_id=? OR (plan_id=0 AND plan_once_bytes IS NULL))',
+        (anchor, bool(once), start, bool(once), user['id'], min(anchor, start), plan_id),
+    ).fetchone() if amount else (0, 0)
+    once_left, cycle_left = max(0, once - once_used), max(0, cycle - cycle_used)
+    return {'quota': amount, 'used': amount - once_left - cycle_left,
+            'remaining': once_left + cycle_left, 'once_remaining': once_left,
+            'cycle_remaining': cycle_left, 'window_start': start if amount else 0,
+            'cycle_days': (days or int(user.get('quota_days') or 0)) if amount else 0,
+            'plan_id': plan_id}
 
 
-def plan_window(user: dict, plan: dict | None, now: int | None = None) -> int:
-    """Start of the plan quota cycle; lazily advances and persists.
-
-    ``-1`` (one-off pack) pins the window at the moment the plan started, so
-    the allowance never refreshes; ``0`` follows the user's own cycle.
-    """
-    now = int(now or time.time())
-    days = _plan_cycle_days(user, plan)
-    if days == -1:
-        return int(user.get("plan_started_at") or 0) or int(user.get("created_at") or now)
-    if days == 0:
-        return db.quota_cycle_start(user)
-    start = int(user.get("plan_cycle_start") or 0) or now
-    span = days * 86400
-    if now - start >= span:
-        start += ((now - start) // span) * span
-        try:
-            with db.db() as conn:
-                conn.execute("UPDATE users SET plan_cycle_start=? WHERE id=?",
-                             (start, user["id"]))
-        except Exception:
-            pass
-    return start
+def _voucher_state(conn, uid, kind, now):
+    items = grants.voucher_items(conn, uid, kind, now)
+    return {'items': items, 'total': sum(item['bytes_total'] for item in items),
+            'used': sum(item['used_bytes'] for item in items),
+            'remaining': sum(item['remaining_bytes'] for item in items)}
 
 
-def _sum(sql: str, args: tuple) -> int:
-    with db.db() as conn:
-        row = conn.execute(sql, args).fetchone()
-    return int(row[0] or 0) if row else 0
-
-
-def voucher_state(user_id: int) -> dict[str, Any]:
+def state(user, plan, provider=None):
     now = int(time.time())
+    cycle = db.quota_cycle_start(user, now, persist=False)
     with db.db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM grants WHERE user_id=? AND status='active' AND kind IN ('quota','speed') "
-            "AND (expires_at=0 OR expires_at>?) ORDER BY id ASC",
-            (user_id, now)).fetchall()
-    items = []
-    total = used = 0
-    for r in rows:
-        grant_total = int(r["bytes_total"] or 0)
-        grant_used = min(int(r["bytes_used"] or 0), grant_total)
-        total += grant_total
-        used += grant_used
-        items.append({
-            "id": r["id"], "kind": r["kind"],
-            "title": r["title"] or ("高速券" if r["kind"] == "speed" else "容量券"),
-            "speed_kbps": int(r["speed_kbps"] or 0),
-            "bytes_total": grant_total,
-            "used_bytes": grant_used,
-            "remaining_bytes": max(0, grant_total - grant_used),
-            "expires_at": int(r["expires_at"] or 0),
-        })
-    return {"items": items, "total": total, "used": used,
-            "remaining": max(0, total - used)}
+        vouchers = _voucher_state(conn, user['id'], ('quota', 'speed'), now)
+        info = bucket(conn, user, plan, provider, 'quota', now)
+        ledger = conn.execute('SELECT COALESCE(SUM(bytes),0) FROM usage_ledger WHERE user_id=? AND created_at>=?',
+                              (user['id'], cycle)).fetchone()[0]
+        charged = conn.execute('SELECT COALESCE(SUM(voucher_bytes+plan_bytes),0) FROM usage_charges '
+                               'WHERE user_id=? AND at>=?', (user['id'], cycle)).fetchone()[0]
+    return {'vouchers': vouchers, 'plan': info,
+            'base': {'used': max(0, ledger - charged), 'window_start': cycle}}
 
 
-def plan_state(user: dict, plan: dict | None, provider: str | None = None) -> dict[str, Any]:
-    covers = plan_allows_provider(plan, provider)
-    quota = int((plan or {}).get("quota_bytes") or 0) if covers else 0
-    if covers and not quota:
-        quota = int(user.get("plan_quota_bytes") or 0)
-    start = plan_window(user, plan)
-    used = _sum("SELECT COALESCE(SUM(plan_bytes),0) FROM usage_charges WHERE user_id=? AND at>=?",
-                (user["id"], start)) if quota else 0
-    return {"quota": quota, "used": min(used, quota), "remaining": max(0, quota - used),
-            "window_start": start, "cycle_days": _plan_cycle_days(user, plan)}
+def _allocate(conn, uid, plan_info, total, now):
+    vouchers = grants.consume_bytes(conn, uid, ('quota', 'speed'), total, now, now)
+    remainder = total - vouchers
+    cycle = min(remainder, plan_info['cycle_remaining'])
+    once = min(remainder - cycle, plan_info['once_remaining'])
+    return vouchers, cycle + once, once
 
 
-def base_state(user: dict) -> dict[str, Any]:
-    cycle_start = db.quota_cycle_start(user)
-    ledger = _sum("SELECT COALESCE(SUM(bytes),0) FROM usage_ledger WHERE user_id=? AND created_at>=?",
-                  (user["id"], cycle_start))
-    charged = _sum("SELECT COALESCE(SUM(voucher_bytes+plan_bytes),0) FROM usage_charges "
-                   "WHERE user_id=? AND at>=?", (user["id"], cycle_start))
-    return {"used": max(0, ledger - charged), "window_start": cycle_start}
+def record_ingress(user_id, task_id, total, provider=''):
+    """Atomically record a completed transfer once and allocate its allowance."""
+    import plans
+    now, total = int(time.time()), max(0, int(total))
+    with db.write_transaction() as conn:
+        if not conn.execute('INSERT OR IGNORE INTO usage_ledger(user_id,task_id,bytes,created_at) VALUES (?,?,?,?)',
+                            (user_id, task_id, total, now)).rowcount:
+            return
+        user, plan = plans.plan_context({'id': user_id}, conn, now)
+        info = bucket(conn, user, plan, provider, 'quota', now)
+        voucher, plan_bytes, once = _allocate(conn, user_id, info, total, now)
+        conn.execute('INSERT INTO usage_charges(user_id,task_id,voucher_bytes,plan_bytes,plan_id,plan_once_bytes,at) '
+                     'VALUES (?,?,?,?,?,?,?)', (user_id, task_id, voucher, plan_bytes, info['plan_id'], once, now))
 
 
-def state(user: dict, plan: dict | None, provider: str | None = None) -> dict[str, Any]:
-    vouchers = voucher_state(user["id"])
-    plan_info = plan_state(user, plan, provider)
-    base = base_state(user)
-    return {"vouchers": vouchers, "plan": plan_info, "base": base}
-
-
-def split(user: dict, plan: dict | None, total: int,
-          provider: str | None = None) -> tuple[int, int]:
-    """Decide how much of ``total`` goes to vouchers and to the plan."""
-    total = max(0, int(total))
+def split(user, plan, total, provider=None):
+    """Compatibility with an older worker; prefer record_ingress."""
+    import plans
     now = int(time.time())
-    st = state(user, plan, provider)
-    take_v = min(total, st["vouchers"]["remaining"])
-    left = total - take_v
-    take_p = min(left, st["plan"]["remaining"]) if st["plan"]["quota"] else 0
-    if not take_v and not take_p:
-        return 0, 0
-    # distribute voucher charge across grants (oldest first)
-    remaining = take_v
-    with db.db() as conn:
-        rows = conn.execute(
-            "SELECT id, bytes_total, bytes_used FROM grants WHERE user_id=? AND status='active' "
-            "AND (expires_at=0 OR expires_at>?) ORDER BY id ASC", (user["id"], now)).fetchall()
-        for r in rows:
-            if remaining <= 0:
-                break
-            room = int(r["bytes_total"] or 0) - int(r["bytes_used"] or 0)
-            if room <= 0:
-                continue
-            piece = min(room, remaining)
-            conn.execute("UPDATE grants SET bytes_used=bytes_used+? WHERE id=?", (piece, r["id"]))
-            remaining -= piece
-        conn.execute(
-            "INSERT INTO usage_charges(user_id,task_id,voucher_bytes,plan_bytes,at) "
-            "VALUES (?,?,?,?,?)", (user["id"], "", take_v, take_p, now))
-    return take_v, take_p
-
-
-def record_task(user_id: int, task_id: str, voucher_bytes: int, plan_bytes: int) -> None:
-    with db.db() as conn:
-        conn.execute(
-            "UPDATE usage_charges SET task_id=? WHERE id=(SELECT MAX(id) FROM usage_charges "
-            "WHERE user_id=? AND task_id='')", (task_id, user_id))
+    with db.write_transaction() as conn:
+        user, plan = plans.plan_context(user, conn, now)
+        info = bucket(conn, user, plan, provider, 'quota', now)
+        voucher, plan_bytes, once = _allocate(conn, user['id'], info, max(0, int(total)), now)
+        conn.execute('INSERT INTO usage_charges(user_id,task_id,voucher_bytes,plan_bytes,plan_id,plan_once_bytes,at) '
+                     'VALUES (?,?,?,?,?,?,?)', (user['id'], '', voucher, plan_bytes, info['plan_id'], once, now))
+    return voucher, plan_bytes

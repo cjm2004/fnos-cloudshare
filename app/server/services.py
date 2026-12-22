@@ -92,123 +92,68 @@ def _merge_providers(base: list[str], extra: list[str]) -> list[str]:
     return out
 
 
-_PLAN_CACHE: dict[int, tuple[float, dict | None]] = {}
-_PLAN_CACHE_TTL = 60.0
-
-
-def _plan_row(plan_id: int) -> dict | None:
-    now = time.time()
-    cached = _PLAN_CACHE.get(plan_id)
-    if cached and now - cached[0] < _PLAN_CACHE_TTL:
-        return cached[1]
-    row = None
-    try:
-        with db.db() as conn:
-            found = conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
-            row = dict(found) if found else None
-    except Exception:
-        row = None
-    _PLAN_CACHE[plan_id] = (now, row)
-    return row
-
-
 def plan_active(user: dict) -> bool:
-    expires = int(user.get("plan_expires_at") or 0)
-    return bool(user.get("plan_id")) and (expires == 0 or expires > int(time.time()))
+    from plans import plan_active as active
+    return active(user)
 
 
-def egress_vouchers(user_id: int) -> list[dict[str, Any]]:
-    """下载流量券（kind=egress），未过期且已启用。"""
-    now = int(time.time())
+def egress_vouchers(user_id):
     with db.db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM grants WHERE user_id=? AND kind='egress' AND status='active' "
-            "AND (expires_at=0 OR expires_at>?) ORDER BY id ASC", (user_id, now)).fetchall()
-    out = []
-    for r in rows:
-        total = int(r["bytes_total"] or 0)
-        out.append({"id": r["id"], "title": r["title"] or "下载流量券",
-                    "bytes_total": total, "expires_at": int(r["expires_at"] or 0)})
-    return out
+        return grants.voucher_items(conn, user_id, ('egress',), int(time.time()))
 
 
-def egress_state(user: dict, plan_row: dict | None, provider: str | None = None) -> dict[str, Any]:
-    """Egress (NAS→user) buckets: 套餐 first, then 个人基础."""
+def egress_state(user, plan_row, provider=None):
     now = int(time.time())
-    base_q = int(user.get("egress_bytes") or 0)
-    # 优先用「实际授予的下载额度」（多份购买会叠加），无则回退套餐原值
-    plan_q = int(user.get("plan_egress_bytes") or 0) or int((plan_row or {}).get("egress_bytes") or 0)
-    if provider and not charges.plan_allows_provider(plan_row, provider):
-        # 套餐限定了网盘：其它网盘的下载不占用套餐的下载额度
-        plan_q = 0
-    active = plan_active(user)
-    if not active:
-        plan_q = 0
-    plan_days = 0
-    if plan_q:
-        try:
-            plan_days = int((plan_row or {}).get("egress_days") or 0)
-        except (TypeError, ValueError):
-            plan_days = 0
-    # window for the plan bucket (-1 = 一次性, 0 = 跟随用户周期)
-    if plan_q and plan_days == -1:
-        start = int(user.get("plan_started_at") or 0) or now
-    elif plan_q and plan_days > 0:
-        start = int(user.get("plan_egress_start") or 0) or now
-        span = plan_days * 86400
-        if now - start >= span:
-            start += ((now - start) // span) * span
-            try:
-                with db.db() as conn:
-                    conn.execute("UPDATE users SET plan_egress_start=? WHERE id=?",
-                                 (start, user["id"]))
-            except Exception:
-                pass
-    elif plan_q:
-        start = db.quota_cycle_start(user)
-    else:
-        start = 0
+    cycle = db.quota_cycle_start(user, now, persist=False)
+    with db.db() as conn:
+        plan = charges.bucket(conn, user, plan_row, provider, 'egress', now)
+        vouchers = grants.voucher_items(conn, user['id'], ('egress',), now)
+        base_used, legacy = conn.execute(
+            'SELECT COALESCE(SUM(CASE WHEN plan_bytes IS NOT NULL THEN bytes-plan_bytes-voucher_bytes ELSE 0 END),0), '
+            'COALESCE(SUM(CASE WHEN plan_bytes IS NULL THEN bytes ELSE 0 END),0) '
+            'FROM download_logs WHERE user_id=? AND created_at>=?', (user['id'], cycle),
+        ).fetchone()
+        if legacy and plan['quota']:
+            in_plan = conn.execute(
+                'SELECT COALESCE(SUM(bytes),0) FROM download_logs WHERE user_id=? AND plan_bytes IS NULL '
+                'AND created_at>=?', (user['id'], max(cycle, plan['window_start'])),
+            ).fetchone()[0]
+            legacy -= min(in_plan, plan['used'])
+    base_used += legacy
+    base_q = int(user.get('egress_bytes') or 0)
+    base_remaining = max(0, base_q - base_used)
+    voucher_total = sum(v['bytes_total'] for v in vouchers)
+    voucher_used = sum(v['used_bytes'] for v in vouchers)
+    voucher_remaining = voucher_total - voucher_used
+    quota = base_q + plan['quota'] + voucher_total if base_q else 0
+    remaining = base_remaining + plan['remaining'] + voucher_remaining if base_q else 0
+    used = base_used + plan['used'] + voucher_used
+    return {'quota': quota, 'remaining': remaining, 'used': used,
+            'percent': min(100.0, round(used * 100 / quota, 2)) if quota else 0.0,
+            'base_quota': base_q, 'base_used': base_used, 'base_remaining': base_remaining,
+            'plan_quota': plan['quota'], 'plan_used': plan['used'], 'plan_remaining': plan['remaining'],
+            'plan_days': plan['cycle_days'], 'window_start': plan['window_start'],
+            'voucher_quota': voucher_total, 'voucher_used': voucher_used,
+            'voucher_remaining': voucher_remaining, 'vouchers': vouchers}
 
-    def total_since(ts: int) -> int:
-        with db.db() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(SUM(bytes),0) FROM download_logs "
-                "WHERE user_id=? AND created_at>=?", (user["id"], ts)).fetchone()
-        return int(row[0] or 0)
 
-    cycle_start = db.quota_cycle_start(user)
-    in_cycle = total_since(cycle_start)
-    plan_used = 0
-    plan_remaining = 0
-    if plan_q:
-        plan_used = min(total_since(start), plan_q)
-        plan_remaining = max(0, plan_q - plan_used)
-    # 配额顺序：套餐 → 下载流量券 → 个人基础
-    after_plan = max(0, in_cycle - min(plan_used, in_cycle))
-    vlist = egress_vouchers(user["id"])
-    v_total = sum(v["bytes_total"] for v in vlist)
-    v_left = after_plan
-    for v in vlist:
-        take = min(v_left, v["bytes_total"])
-        v["used_bytes"] = take
-        v["remaining_bytes"] = max(0, v["bytes_total"] - take)
-        v_left -= take
-    v_used = min(after_plan, v_total)
-    v_remaining = max(0, v_total - v_used)
-    base_used = max(0, after_plan - v_used)
-    base_remaining = max(0, base_q - base_used) if base_q else 0
-    quota = 0 if base_q == 0 else base_q + plan_q + v_total
-    remaining = 0 if base_q == 0 else plan_remaining + v_remaining + base_remaining
-    used = plan_used + v_used + base_used
-    percent = min(100.0, round(used * 100.0 / quota, 2)) if quota > 0 else 0.0
-    return {
-        "quota": quota, "used": used, "remaining": remaining, "percent": percent,
-        "base_quota": base_q, "base_used": base_used, "base_remaining": base_remaining,
-        "plan_quota": plan_q, "plan_used": plan_used, "plan_remaining": plan_remaining,
-        "plan_days": plan_days, "window_start": start,
-        "voucher_quota": v_total, "voucher_used": v_used,
-        "voucher_remaining": v_remaining, "vouchers": vlist,
-    }
+def record_download(conn, user_id, task_id, file_id, sent, *, provider='', ip='', ua='', now, started):
+    """Persist actual sent bytes and their allocation in one transaction."""
+    from plans import plan_context
+    sent = max(0, int(sent))
+    with db.write_transaction(conn) as tx:
+        user, plan = plan_context({'id': user_id}, tx, now)
+        info = charges.bucket(tx, user, plan, provider, 'egress', now)
+        cycle = min(sent, info['cycle_remaining'])
+        once = min(sent - cycle, info['once_remaining'])
+        plan_bytes = cycle + once
+        voucher = grants.consume_bytes(tx, user_id, ('egress',), sent - plan_bytes, now, started)
+        duration = max(1, now - started)
+        tx.execute('INSERT INTO download_logs(user_id,task_id,file_id,bytes,ip,ua,created_at,completed,'
+                   'duration_ms,speed_bps,plan_bytes,voucher_bytes,plan_id,plan_once_bytes) '
+                   'VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?)',
+                   (user_id, task_id, file_id, sent, ip, ua, now, duration * 1000, sent // duration,
+                    plan_bytes, voucher, info['plan_id'], once))
 
 
 def effective_limits(user: dict, provider: str | None = None) -> dict[str, Any]:
@@ -218,14 +163,16 @@ def effective_limits(user: dict, provider: str | None = None) -> dict[str, Any]:
     concurrency, retention and providers take the more permissive side; ``0``
     means unlimited and always wins.
     """
+    from plans import plan_context
+    user, plan_row = plan_context(user)
+    active = plan_row is not None
+    plan_covers_provider = active and charges.plan_allows_provider(plan_row, provider)
     base_quota = int(user.get("quota_bytes") or 0)
     base_egress = int(user.get("egress_bytes") or 0)
     base_speed = int(user.get("speed_kbps") or 0)
     base_tasks = int(user.get("max_tasks") or 0)
     base_days = int(user.get("retention_days") or 0)
     providers = json_field(user.get("allowed_providers"), [])
-    active = plan_active(user)
-    plan_row = _plan_row(int(user["plan_id"])) if active else None
     st = charges.state(user, plan_row, provider)
     vouchers = st["vouchers"]["items"]
     voucher_total = st["vouchers"]["total"]
@@ -257,10 +204,10 @@ def effective_limits(user: dict, provider: str | None = None) -> dict[str, Any]:
     egress_used = eg["used"]
     p_egress = eg["plan_quota"]
     # speed: unlimited wins, otherwise the fastest available source
-    speeds = [x for x in (base_speed, p_speed) if x > 0]
+    speeds = [x for x in (base_speed, p_speed if plan_covers_provider else 0) if x > 0]
     voucher_speeds = [v["speed_kbps"] for v in vouchers
                       if v["remaining_bytes"] > 0 and v["speed_kbps"]]
-    unlimited = base_speed == 0 or (active and p_speed == 0)
+    unlimited = base_speed == 0 or (plan_covers_provider and p_speed == 0)
     if unlimited:
         speed = 0
     else:
@@ -301,7 +248,7 @@ def effective_limits(user: dict, provider: str | None = None) -> dict[str, Any]:
         "vouchers": vouchers,
         "speed_kbps": speed,
         "base_speed_kbps": base_speed,
-        "plan_speed_kbps": p_speed if active else 0,
+        "plan_speed_kbps": p_speed if plan_covers_provider else 0,
         "max_tasks": tasks,
         "retention_days": days,
         "allowed_providers": providers,

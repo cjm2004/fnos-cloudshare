@@ -47,7 +47,7 @@ def accept(user_id: int, version: int, ip: str = "") -> None:
     db.audit("legal.accept", f"v{version}", actor_id=user_id, actor_name="", ip=ip)
 
 
-def save(settings: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+def save(body: dict[str, Any]) -> dict[str, Any]:
     """Persist edited documents. Bumping the text bumps the version."""
     fields = {
         "legal_terms_title": str(body.get("terms_title") or "").strip()[:60],
@@ -55,12 +55,17 @@ def save(settings: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
         "legal_privacy_title": str(body.get("privacy_title") or "").strip()[:60],
         "legal_privacy_body": str(body.get("privacy_body") or "")[:20000],
     }
-    for key, value in fields.items():
-        if value:
-            db.set_setting(key, value)
-    if "enabled" in body:
-        db.set_setting("legal_enabled", bool(body["enabled"]))
-    changed = any(fields[k] and fields[k] != str(settings.get(k) or "") for k in fields)
-    if body.get("bump_version") or changed:
-        db.set_setting("legal_version", int(settings.get("legal_version") or 1) + 1)
-    return documents(db.all_settings())
+    with db.db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        settings = db.all_settings(conn)
+        for key, value in fields.items():
+            if value:
+                db.set_setting(key, value, conn)
+        if "enabled" in body:
+            db.set_setting("legal_enabled", bool(body["enabled"]), conn)
+        changed = any(value and value != str(settings.get(key) or "") for key, value in fields.items())
+        if body.get("bump_version") or changed:
+            db.set_setting("legal_version", int(settings.get("legal_version") or 1) + 1, conn)
+        result = documents(db.all_settings(conn))
+        conn.commit()
+    return result

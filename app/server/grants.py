@@ -1,8 +1,6 @@
 """Admin grants ("券") and the ordered consumption buckets.
 
-Consumption order (per user request): 券 → 套餐 → 个人基础。
-Voucher usage is derived positionally from the period ledger, so nothing has to
-be written per task and the order stays deterministic.
+Voucher usage is persisted when a transfer or download is recorded.
 """
 from __future__ import annotations
 
@@ -27,6 +25,7 @@ def _get(row, key, default=0):
 def grant_json(row, now: int | None = None) -> dict[str, Any]:
     now = int(time.time()) if now is None else now
     total = int(_get(row, "bytes_total", 0) or 0)
+    used = min(total, max(0, int(_get(row, "bytes_used", 0) or 0)))
     amount = int(_get(row, "amount_cents", 0) or 0)
     kind = row["kind"]
     claim_until = int(_get(row, "claim_until", 0) or 0)
@@ -45,6 +44,8 @@ def grant_json(row, now: int | None = None) -> dict[str, Any]:
         "title": row["title"] or KIND_LABEL.get(kind, "券"),
         "note": row["note"] or "",
         "bytes_total": total,
+        "used_bytes": used,
+        "remaining_bytes": total - used,
         "amount_cents": amount,
         "size_text": value_text,
         "value_text": value_text,
@@ -113,33 +114,35 @@ def active_grants(user_id: int) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def voucher_breakdown(user_id: int, used_bytes: int) -> tuple[list[dict[str, Any]], int, int]:
-    """Split ``used_bytes`` across active vouchers in order.
+def _voucher_rows(conn, uid, kinds, now, started):
+    marks = ','.join('?' for _ in kinds)
+    return conn.execute(
+        f"SELECT * FROM grants WHERE user_id=? AND kind IN ({marks}) AND status='active' "
+        "AND activated_at<=? AND created_at<=? AND (expires_at=0 OR expires_at>?) ORDER BY id",
+        (uid, *kinds, started, started, now)).fetchall()
 
-    Returns (vouchers with used/remaining, total_bytes, used_bytes_of_vouchers).
-    """
-    vouchers = active_grants(user_id)
-    left = max(0, int(used_bytes or 0))
-    out: list[dict[str, Any]] = []
-    total = 0
-    taken_all = 0
-    for row in vouchers:
-        total_bytes = int(row["bytes_total"] or 0)
-        total += total_bytes
-        take = min(total_bytes, left)
-        left -= take
-        taken_all += take
-        out.append({
-            "id": row["id"],
-            "kind": row["kind"],
-            "title": row["title"] or KIND_LABEL.get(row["kind"], "券"),
-            "speed_kbps": int(row["speed_kbps"] or 0),
-            "bytes_total": total_bytes,
-            "used_bytes": take,
-            "remaining_bytes": max(0, total_bytes - take),
-            "expires_at": int(row["expires_at"] or 0),
-        })
-    return out, total, taken_all
+
+def voucher_items(conn, uid, kinds, now):
+    return [grant_json(row, now) for row in _voucher_rows(conn, uid, kinds, now, now)]
+
+
+def consume_bytes(conn, uid, kinds, total, now, started):
+    left = total
+    for row in _voucher_rows(conn, uid, kinds, now, started):
+        take = min(left, max(0, row['bytes_total'] - row['bytes_used']))
+        if take:
+            conn.execute('UPDATE grants SET bytes_used=bytes_used+? WHERE id=?', (take, row['id']))
+            left -= take
+        if not left:
+            break
+    return total - left
+
+
+def voucher_breakdown(user_id: int, used_bytes: int) -> tuple[list[dict[str, Any]], int, int]:
+    """Return stored ingress voucher consumption, not positional estimates."""
+    with db.db() as conn:
+        items = voucher_items(conn, user_id, ('quota', 'speed'), int(time.time()))
+    return items, sum(row['bytes_total'] for row in items), sum(row['used_bytes'] for row in items)
 
 
 def boost_speed(user_id: int, used_bytes: int, base_speed: int) -> int:
@@ -202,7 +205,7 @@ def claim(grant_id: int, user_id: int) -> dict[str, Any]:
 
 def activate(grant_id: int, user_id: int) -> dict[str, Any]:
     now = int(time.time())
-    with db.db() as conn:
+    with db.write_transaction() as conn:
         row = conn.execute("SELECT * FROM grants WHERE id=? AND user_id=?",
                            (grant_id, user_id)).fetchone()
         if not row:
@@ -211,20 +214,18 @@ def activate(grant_id: int, user_id: int) -> dict[str, Any]:
             return grant_json(row)
         claim_until = int(_get(row, "claim_until", 0) or 0)
         if claim_until and claim_until <= now:
-            conn.execute("UPDATE grants SET status='expired' WHERE id=?", (grant_id,))
             raise ValueError("该券已超过领取期限")
         if row["expires_at"] and int(row["expires_at"]) <= now:
-            conn.execute("UPDATE grants SET status='expired' WHERE id=?", (grant_id,))
             raise ValueError("券已过期")
         active_days = int(_get(row, "active_days", 0) or 0)
         new_expiry = now + active_days * 86400 if active_days else int(row["expires_at"] or 0)
         conn.execute("UPDATE grants SET status='active', activated_at=?, claimed=1,"
                      " expires_at=? WHERE id=?", (now, new_expiry, grant_id))
         row = conn.execute("SELECT * FROM grants WHERE id=?", (grant_id,)).fetchone()
-    if row["kind"] == "cash":
-        import wallet
-        wallet.credit(user_id, int(_get(row, "amount_cents", 0) or 0), "voucher",
-                      note=f"余额券 {row['title']}", ref=str(grant_id))
+        if row["kind"] == "cash":
+            import wallet
+            wallet.credit(user_id, int(_get(row, "amount_cents", 0) or 0), "voucher",
+                          note=f"余额券 {row['title']}", ref=str(grant_id), conn=conn)
     db.audit("grant.activate", f"grant {grant_id}", actor_id=user_id, actor_name="")
     return grant_json(row)
 

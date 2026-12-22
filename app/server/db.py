@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 from config import cfg
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "site_name": "云盘共享",
@@ -222,8 +222,13 @@ CREATE TABLE IF NOT EXISTS download_logs (
     created_at INTEGER NOT NULL,
     completed INTEGER NOT NULL DEFAULT 0,
     duration_ms INTEGER NOT NULL DEFAULT 0,
-    speed_bps INTEGER NOT NULL DEFAULT 0
+    speed_bps INTEGER NOT NULL DEFAULT 0,
+    plan_bytes INTEGER,
+    voucher_bytes INTEGER NOT NULL DEFAULT 0,
+    plan_id INTEGER NOT NULL DEFAULT 0,
+    plan_once_bytes INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_download_user_time ON download_logs(user_id, created_at);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -283,7 +288,8 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at INTEGER NOT NULL DEFAULT 0,
     paid_at INTEGER NOT NULL DEFAULT 0,
     expires_at INTEGER NOT NULL DEFAULT 0,
-    raw TEXT NOT NULL DEFAULT ''
+    raw TEXT NOT NULL DEFAULT '',
+    plan_snapshot TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status, created_at DESC);
@@ -297,6 +303,7 @@ CREATE TABLE IF NOT EXISTS user_plans (
     started_at INTEGER NOT NULL DEFAULT 0,
     expires_at INTEGER NOT NULL DEFAULT 0,
     snapshot TEXT NOT NULL DEFAULT '{}',
+    quantity INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'active'
 );
 CREATE INDEX IF NOT EXISTS idx_user_plans_user ON user_plans(user_id, id DESC);
@@ -329,6 +336,7 @@ CREATE TABLE IF NOT EXISTS grants (
     title TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     bytes_total INTEGER NOT NULL DEFAULT 0,
+    bytes_used INTEGER NOT NULL DEFAULT 0,
     amount_cents INTEGER NOT NULL DEFAULT 0,
     speed_kbps INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
@@ -386,7 +394,8 @@ CREATE TABLE IF NOT EXISTS refunds (
     admin_note TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL DEFAULT 0,
     handled_at INTEGER NOT NULL DEFAULT 0,
-    handled_by INTEGER NOT NULL DEFAULT 0
+    handled_by INTEGER NOT NULL DEFAULT 0,
+    payout_confirmed_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_refunds_user ON refunds(user_id, id);
 
@@ -440,6 +449,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     category TEXT NOT NULL DEFAULT 'other',
     body TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open',
+    user_read_reply_id INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0,
     closed_at INTEGER NOT NULL DEFAULT 0
@@ -463,6 +473,8 @@ CREATE TABLE IF NOT EXISTS usage_charges (
     task_id TEXT NOT NULL DEFAULT '',
     voucher_bytes INTEGER NOT NULL DEFAULT 0,
     plan_bytes INTEGER NOT NULL DEFAULT 0,
+    plan_id INTEGER NOT NULL DEFAULT 0,
+    plan_once_bytes INTEGER,
     at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_charges_user ON usage_charges(user_id, at);
@@ -494,6 +506,25 @@ def db():
         yield conn
     finally:
         conn.close()
+
+
+@contextmanager
+def write_transaction(conn=None):
+    """Serialize read/modify/write operations; join an existing transaction."""
+    if conn is None:
+        with db() as own_conn, write_transaction(own_conn) as tx:
+            yield tx
+        return
+    if conn.in_transaction:
+        yield conn
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def init(admin_username: str | None = None, admin_hash: str | None = None) -> None:
@@ -569,6 +600,86 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
             conn.execute("ALTER TABLE download_logs ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0")
         if "speed_bps" not in dl_cols:
             conn.execute("ALTER TABLE download_logs ADD COLUMN speed_bps INTEGER NOT NULL DEFAULT 0")
+        for table, columns in (
+            ("orders", (("plan_snapshot", "TEXT NOT NULL DEFAULT '{}'"),)),
+            ("user_plans", (("quantity", "INTEGER NOT NULL DEFAULT 1"),)),
+            ("refunds", (("payout_confirmed_at", "INTEGER NOT NULL DEFAULT 0"),)),
+            ("tickets", (("user_read_reply_id", "INTEGER NOT NULL DEFAULT 0"),)),
+            ("usage_charges", (("plan_id", "INTEGER NOT NULL DEFAULT 0"),
+                               ("plan_once_bytes", "INTEGER"))),
+            ("download_logs", (("plan_bytes", "INTEGER"),
+                               ("voucher_bytes", "INTEGER NOT NULL DEFAULT 0"),
+                               ("plan_id", "INTEGER NOT NULL DEFAULT 0"),
+                               ("plan_once_bytes", "INTEGER"))),
+        ):
+            existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for column, ddl in columns:
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        if version < 2:
+            # Freeze the best available terms for pre-upgrade unpaid orders.
+            # A deleted catalog row cannot be reconstructed; leave such orders
+            # pending for review rather than mark them paid without delivery.
+            with write_transaction(conn):
+                catalog = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM plans")}
+                for order in conn.execute(
+                    "SELECT order_no,plan_id,plan_name FROM orders WHERE kind='plan' "
+                    "AND status='pending' AND plan_snapshot='{}'"
+                ).fetchall():
+                    plan = catalog.get(order["plan_id"])
+                    if plan:
+                        terms = dict(plan, name=order["plan_name"])
+                        conn.execute("UPDATE orders SET plan_snapshot=? WHERE order_no=?",
+                                     (json.dumps(terms, ensure_ascii=False), order["order_no"]))
+                # Old external approvals are not evidence that money was sent.
+                conn.execute(
+                    "UPDATE refunds SET status='legacy_review' WHERE status='approved' "
+                    "AND refund_method IN ('qr','original') AND payout_confirmed_at=0")
+                # Only ledger-confirmed old wallet refunds can be marked as paid out.
+                conn.execute(
+                    "UPDATE orders SET status='refunded' WHERE status='paid' AND EXISTS ("
+                    "SELECT 1 FROM refunds r JOIN wallet_txns w ON w.user_id=r.user_id "
+                    "AND w.ref=r.order_no AND w.kind='refund' AND w.amount_cents=r.amount_cents "
+                    "WHERE r.order_no=orders.order_no AND r.user_id=orders.user_id "
+                    "AND r.status='approved' AND r.refund_method='balance')")
+                conn.execute(
+                    "UPDATE refunds SET status='legacy_review' WHERE status='approved' "
+                    "AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.order_no=refunds.order_no "
+                    "AND o.user_id=refunds.user_id AND o.status='refunded')")
+                conn.execute(
+                    "UPDATE user_plans SET status='refunded' WHERE status='active' "
+                    "AND EXISTS (SELECT 1 FROM orders o WHERE o.order_no=user_plans.order_no "
+                    "AND o.user_id=user_plans.user_id AND o.status='refunded')")
+                conn.execute(
+                    "UPDATE users SET plan_id=0,plan_name='',plan_started_at=0,plan_expires_at=0,"
+                    "plan_quota_bytes=0,plan_egress_bytes=0,plan_cycle_start=0,plan_egress_start=0,"
+                    "plan_previous='{}' WHERE plan_id>0 AND EXISTS (SELECT 1 FROM user_plans p "
+                    "WHERE p.user_id=users.id AND p.plan_id=users.plan_id AND p.status='refunded') "
+                    "AND NOT EXISTS (SELECT 1 FROM user_plans p WHERE p.user_id=users.id "
+                    "AND p.plan_id=users.plan_id AND p.status='active') "
+                    "AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id=users.id "
+                    "AND o.plan_id=users.plan_id AND o.status='paid')")
+                for user in conn.execute(
+                    "SELECT id,plan_id,plan_previous FROM users WHERE plan_id>0"
+                ).fetchall():
+                    plan = catalog.get(user['plan_id'], {})
+                    try:
+                        previous = json.loads(user['plan_previous'] or '{}')
+                    except ValueError:
+                        previous = {}
+                    if not isinstance(previous, dict):
+                        previous = {}
+                    if previous.get('version') == 2:
+                        continue
+                    # Old entitlement rows omit cycle lengths and duration.
+                    # Preserve their own quota and options; capture only the
+                    # missing metadata from the catalog at upgrade time.
+                    for key in ('duration_days', 'quota_days', 'egress_days', 'speed_kbps',
+                                'max_tasks', 'retention_days', 'allowed_providers'):
+                        if key in plan:
+                            previous.setdefault(key, plan[key])
+                    conn.execute('UPDATE users SET plan_previous=? WHERE id=?',
+                                 (json.dumps(previous, ensure_ascii=False), user['id']))
         # New providers are enabled for existing administrators, while
         # ordinary users keep their current restrictions until an admin
         # explicitly grants the provider.
@@ -652,23 +763,27 @@ def get_setting(key: str, default: Any = None) -> Any:
         return row["value"]
 
 
-def set_setting(key: str, value: Any) -> None:
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO settings(key,value) VALUES (?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, json.dumps(value, ensure_ascii=False)),
-        )
+def set_setting(key: str, value: Any, conn: sqlite3.Connection | None = None) -> None:
+    if conn is None:
+        with db() as own_conn:
+            return set_setting(key, value, own_conn)
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, json.dumps(value, ensure_ascii=False)),
+    )
 
 
-def all_settings() -> dict[str, Any]:
+def all_settings(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    if conn is None:
+        with db() as own_conn:
+            return all_settings(own_conn)
     out = dict(DEFAULT_SETTINGS)
-    with db() as conn:
-        for row in conn.execute("SELECT key,value FROM settings"):
-            try:
-                out[row["key"]] = json.loads(row["value"])
-            except (TypeError, ValueError):
-                out[row["key"]] = row["value"]
+    for row in conn.execute("SELECT key,value FROM settings"):
+        try:
+            out[row["key"]] = json.loads(row["value"])
+        except (TypeError, ValueError):
+            out[row["key"]] = row["value"]
     return out
 
 
@@ -698,7 +813,7 @@ def period_start(period: str, now: int | None = None) -> int:
     return 0
 
 
-def quota_cycle_start(user: dict, now: int | None = None) -> int:
+def quota_cycle_start(user: dict, now: int | None = None, *, persist: bool = True) -> int:
     """Start of the user's current quota cycle (custom day count).
 
     0 means the quota never resets, so the whole history counts.
@@ -712,12 +827,13 @@ def quota_cycle_start(user: dict, now: int | None = None) -> int:
     if now - anchor >= span:
         steps = (now - anchor) // span
         anchor += steps * span
-        try:
-            with db() as conn:
-                conn.execute("UPDATE users SET quota_anchor_at=? WHERE id=?",
-                             (anchor, user["id"]))
-        except sqlite3.Error:
-            pass
+        if persist:
+            try:
+                with db() as conn:
+                    conn.execute("UPDATE users SET quota_anchor_at=? WHERE id=?",
+                                 (anchor, user["id"]))
+            except sqlite3.Error:
+                pass
     return anchor
 
 

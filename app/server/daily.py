@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 import time
+from datetime import date, timedelta
 from typing import Any
 
 import db
@@ -41,7 +42,7 @@ def checkin_status(user_id: int) -> dict[str, Any]:
     today_key = today()
     mn, mx = reward_range()
     emn, emx = egress_range()
-    st = streak(user_id)
+    st = streak(user_id, day=today_key)
     with db.db() as conn:
         hist = conn.execute(
             "SELECT day, reward_bytes, COALESCE(egress_bytes,0) AS egress_bytes "
@@ -80,15 +81,17 @@ def egress_range() -> tuple[int, int]:
     return min(mn, mx), max(mn, mx)
 
 
-def streak(user_id: int) -> int:
-    """连续签到天数（不含今天，断签即归零）。"""
-    from datetime import datetime, timedelta
+def streak(user_id: int, *, day: str | None = None, include_today: bool = True) -> int:
+    """已签时从今天算，否则从昨天算；奖励权重始终从昨天算。"""
+    day = day or today()
     with db.db() as conn:
         rows = conn.execute(
-            "SELECT DISTINCT day FROM checkins WHERE user_id=? ORDER BY day DESC",
-            (user_id,)).fetchall()
+            "SELECT day FROM checkins WHERE user_id=? AND day<=?",
+            (user_id, day)).fetchall()
     days = {r["day"] for r in rows}
-    d = datetime.now().date() - timedelta(days=1)
+    d = date.fromisoformat(day)
+    if not include_today or day not in days:
+        d -= timedelta(days=1)
     n = 0
     while d.strftime(DAY_FMT) in days:
         n += 1
@@ -125,7 +128,7 @@ def do_checkin(user_id: int) -> dict[str, Any]:
     day = today()
     mn, mx = reward_range()
     emn, emx = egress_range()
-    st = streak(user_id)
+    st = streak(user_id, day=day, include_today=False)
     reward = roll_reward(mn, mx, st)
     egress = roll_reward(emn, emx, st)
     with db.db() as conn:
@@ -147,7 +150,7 @@ def do_checkin(user_id: int) -> dict[str, Any]:
                             bytes_total=egress, speed_kbps=0, expires_at=0, created_by=0)
     db.audit("checkin", f"uid {user_id} 转存{human(reward)} 下载{human(egress)}", actor_id=user_id)
     return {"day": day, "reward_bytes": reward, "reward_text": human(reward),
-            "egress_bytes": egress, "egress_text": human(egress), "streak": st}
+             "egress_bytes": egress, "egress_text": human(egress), "streak": st + 1}
 
 
 # --------------------------------------------------------------------------

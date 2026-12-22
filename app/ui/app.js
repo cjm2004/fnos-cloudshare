@@ -463,7 +463,6 @@ function renderSetup() {
       setMe(me);
       location.hash = '#/dashboard';
       renderShell();
-      maybeLegal();
     } catch (ex) {
       err.textContent = ex.message; err.classList.add('show');
     } finally { btn.dataset.loading = 'false'; }
@@ -510,6 +509,7 @@ function renderAuth(mode = state.authMode) {
             <div class="auth-card-sub">${mode === 'register' ? (site.register_mode === 'open' ? '本站已开放注册，填写邀请码可获得预设额度。' : '请输入管理员提供的邀请码。') : `登录 ${esc(site.site_name || '云盘共享')}，继续使用你的私人网盘。`}</div>
           </div>
           <form class="auth-form" id="auth-form">
+            ${mode === 'register' ? `<section class="register-legal" aria-label="注册条款"><div id="register-legal-status" role="status">正在加载注册条款…</div><button class="btn btn-sm" type="button" id="register-legal-retry" hidden>重新加载条款</button><div id="register-legal-controls" hidden></div></section>` : ''}
             <div class="field"><label>${mode === 'register' ? '用户名' : (state.site && state.site.email_login_enabled ? '用户名 / 邮箱' : '用户名')}</label><input class="input input-lg" name="username" autocomplete="username" placeholder="${mode === 'register' ? '输入用户名' : (state.site && state.site.email_login_enabled ? '用户名或邮箱' : '输入用户名')}" required></div>
             <div class="field"><label>密码</label><input class="input input-lg" type="password" name="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="输入密码" required></div>
             ${mode === 'register' ? `<div class="field"><label>邀请码 <span class="label-hint">${site.register_mode === 'open' ? '（可选）' : '（必填）'}</span></label><input class="input input-lg" name="invite_code" autocomplete="off" placeholder="例如 A1B2C3D4" style="text-transform:uppercase" ${site.register_mode === 'open' ? '' : 'required'}></div>
@@ -521,7 +521,7 @@ function renderAuth(mode = state.authMode) {
               </div></div>` : ''}
             <div class="field"><label>确认密码</label><input class="input input-lg" type="password" name="confirm" autocomplete="new-password" required></div>` : ''}
             <div class="auth-error" id="auth-error"></div>
-            <button class="btn btn-primary btn-lg btn-block" type="submit"><span class="btn-label">${mode === 'register' ? '注册并登录' : '登录'}</span></button>
+            <button class="btn btn-primary btn-lg btn-block" type="submit" ${mode === 'register' ? 'disabled' : ''}><span class="btn-label">${mode === 'register' ? '注册并登录' : '登录'}</span></button>
           </form>
           <div class="auth-foot">${registration ? (mode === 'register' ? '已有账号？<a href="#" data-auth-tab="login" style="color:var(--accent)">直接登录</a>' : '没有账号？<a href="#" data-auth-tab="register" style="color:var(--accent)">注册新账号</a>') : '本站暂未开放注册，请联系管理员开通账号。'}</div>
         </div>
@@ -529,11 +529,15 @@ function renderAuth(mode = state.authMode) {
     </div>`;
   applyTheme(state.theme);
   const form = $('#auth-form');
+  const consent = mode === 'register' ? bindRegistrationTerms(form) : null;
   form && form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(form);
     const err = $('#auth-error');
     err.classList.remove('show');
+    if (consent && !consent.ready()) {
+      err.textContent = '请先阅读并同意用户协议和隐私政策'; err.classList.add('show'); return;
+    }
     if (mode === 'register' && f.get('password') !== f.get('confirm')) {
       err.textContent = '两次输入的密码不一致'; err.classList.add('show'); return;
     }
@@ -546,6 +550,7 @@ function renderAuth(mode = state.authMode) {
         body.invite_code = String(f.get('invite_code') || '').trim();
         body.email = String(f.get('email') || '').trim();
         body.email_code = String(f.get('email_code') || '').trim();
+        Object.assign(body, consent.fields());
       }
       const me = await api(path, { method: 'POST', body });
       setMe(me);
@@ -553,6 +558,7 @@ function renderAuth(mode = state.authMode) {
       renderShell();
     } catch (ex) {
       err.textContent = ex.message; err.classList.add('show');
+      if (consent && ['version_changed', 'legal_required'].includes(ex.code)) consent.reload();
     } finally { btn.dataset.loading = 'false'; }
   });
 
@@ -1112,7 +1118,6 @@ function router() {
   else if (route === 'admin-storage' && isAdmin()) renderAdminStorage();
   else { location.hash = '#/dashboard'; }
   setRoute(route);
-  maybeLegal();
   showAnnouncements(false);
 }
 function isAdmin() { return state.me && state.me.role === 'admin'; }
@@ -3224,14 +3229,23 @@ document.addEventListener('click', async (e) => {
   if (refundApprove) {
     const r = (state.adminRefunds || []).find((x) => String(x.id) === String(refundApprove.dataset.refundApprove));
     const who = r ? `${r.username || ''} 的订单 ${r.order_no}，退款 ¥${r.amount}` : '该订单';
-    const how = r && r.refund_method === 'qr' ? '，请线下转账到用户收款码'
-      : r && r.refund_method === 'original' ? '，将原路退回（微信/支付宝商户后台退款）'
+    const how = r && r.refund_method === 'qr' ? '，审核通过后请线下转账，再确认已打款'
+      : r && r.refund_method === 'original' ? '，审核通过后请在商户后台退款，再确认已打款'
       : '，将进入其余额';
     const ok = await confirmAction('同意退款', `${who}${how}，确定吗？`);
     if (!ok) return;
-    try { await api(`/api/admin/refunds/${refundApprove.dataset.refundApprove}/approve`, { method: 'POST', body: {} });
-      toast('已退款到余额', 'success'); renderAdminRefunds(); }
+    try { const result = await api(`/api/admin/refunds/${refundApprove.dataset.refundApprove}/approve`, { method: 'POST', body: {} });
+      toast(result.status === 'awaiting_payout' ? '审核已通过，待打款' : '退款已完成', 'success'); renderAdminRefunds(); }
     catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  const refundConfirm = e.target.closest('[data-refund-confirm]');
+  if (refundConfirm) {
+    if (!await confirmAction('确认已打款', '仅在核实线下转账或渠道退款成功后确认。确认后会收回本单权益。')) return;
+    try {
+      await api(`/api/admin/refunds/${refundConfirm.dataset.refundConfirm}/confirm`, { method: 'POST', body: {} });
+      toast('已确认退款完成', 'success'); renderAdminRefunds();
+    } catch (err) { toast(err.message, 'error'); }
     return;
   }
   const refundQr = e.target.closest('[data-refund-qr]');
@@ -4352,19 +4366,16 @@ async function renderAdminGrants() {
 /* ================================================================== */
 /* legal documents (用户协议 / 隐私政策)                                 */
 /* ================================================================== */
-let legalGateOpen = false;
-
-function legalGate(docs) {
-  if (legalGateOpen) return;
-  legalGateOpen = true;
-  const box = document.createElement('div');
+function openRegistrationTerms(docs, tab) {
+  const box = document.createElement('dialog');
   box.id = 'legal-gate';
   box.className = 'legal-gate';
+  box.setAttribute('aria-labelledby', 'legal-title');
   box.innerHTML = `
     <div class="legal-panel">
       <div class="legal-head">
-        <div><div class="legal-title">请阅读并同意以下条款</div>
-        <div class="tiny muted">继续使用 ${esc((state.site && state.site.site_name) || '云盘共享')} 前，需要先确认这两份文件（版本 v${docs.version}）。</div></div>
+        <div class="legal-title" id="legal-title">请阅读并同意以下条款</div>
+        <div class="tiny muted">注册前，请阅读这两份文件（版本 v${esc(docs.version)}）。</div>
       </div>
       <div class="legal-tabs">
         <button class="active" data-legal-tab="terms">${esc(docs.terms.title)}</button>
@@ -4372,53 +4383,85 @@ function legalGate(docs) {
       </div>
       <div class="legal-body" id="legal-body">${esc(docs.terms.body).replace(/\n/g, '<br>')}</div>
       <div class="legal-foot">
-        <label class="check legal-check"><input type="checkbox" id="legal-agree"> 我已阅读并同意《${esc(docs.terms.title)}》与《${esc(docs.privacy.title)}》</label>
-        <button class="btn btn-primary" id="legal-accept" disabled>同意并继续</button>
+        <button class="btn btn-primary" type="button" data-legal-close>返回注册</button>
       </div>
     </div>`;
   document.body.appendChild(box);
-  box.querySelectorAll('[data-legal-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      box.querySelectorAll('[data-legal-tab]').forEach((b) => b.classList.toggle('active', b === btn));
-      const doc = btn.dataset.legalTab === 'privacy' ? docs.privacy : docs.terms;
-      box.querySelector('#legal-body').innerHTML = esc(doc.body).replace(/\n/g, '<br>');
-      box.querySelector('#legal-body').scrollTop = 0;
+  const tabs = [...box.querySelectorAll('[data-legal-tab]')];
+  const text = box.querySelector('.legal-body');
+  function select(key) {
+    tabs.forEach((btn) => {
+      const active = btn.dataset.legalTab === key;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
-  });
-  const agree = box.querySelector('#legal-agree');
-  const acceptBtn = box.querySelector('#legal-accept');
-  agree.addEventListener('change', () => { acceptBtn.disabled = !agree.checked; });
-  acceptBtn.addEventListener('click', async () => {
-    acceptBtn.dataset.loading = 'true';
-    try {
-      await api('/api/legal/accept', { method: 'POST', body: { version: docs.version } });
-      if (state.me && state.me.legal) state.me.legal.accepted = true;
-      box.remove();
-      legalGateOpen = false;
-      showAnnouncements(true);
-    } catch (e) {
-      toast(e.message, 'error');
-      acceptBtn.dataset.loading = 'false';
-    }
-  });
+    text.textContent = docs[key].body;
+    text.scrollTop = 0;
+  }
+  tabs.forEach((btn) => btn.addEventListener('click', () => select(btn.dataset.legalTab)));
+  box.querySelector('[data-legal-close]').addEventListener('click', () => box.close());
+  box.addEventListener('close', () => box.remove(), { once: true });
+  select(tab);
+  box.showModal();
 }
 
-async function maybeLegal() {
-  if (!state.me || legalGateOpen) return;
-  if (state.me.legal && (!state.me.legal.enabled || state.me.legal.accepted)) return;
-  try {
-    const docs = await api('/api/legal');
-    if (!docs.enabled || docs.accepted) return;
-    legalGate(docs);
-  } catch (e) { /* ignore */ }
+function bindRegistrationTerms(form) {
+  const section = form.querySelector('.register-legal');
+  const status = form.querySelector('#register-legal-status');
+  const retry = form.querySelector('#register-legal-retry');
+  const controls = form.querySelector('#register-legal-controls');
+  const submit = form.querySelector('button[type=submit]');
+  let docs = null;
+  let agree = null;
+  const ready = () => !!docs && (!docs.enabled || !!agree?.checked);
+  const sync = () => { submit.disabled = !ready(); };
+  async function reload() {
+    docs = agree = null;
+    section.hidden = false;
+    controls.hidden = retry.hidden = true;
+    controls.replaceChildren();
+    status.hidden = false;
+    status.textContent = '正在加载注册条款…';
+    sync();
+    try {
+      const current = await api('/api/legal/registration');
+      if (!form.isConnected) return;
+      if (!current || typeof current.enabled !== 'boolean' || (current.enabled &&
+          (!Number.isInteger(current.version) || !current.terms || !current.privacy))) {
+        throw new Error('条款数据不完整');
+      }
+      docs = current;
+      if (!docs.enabled) { section.hidden = true; sync(); return; }
+      status.hidden = true;
+      controls.hidden = false;
+      controls.innerHTML = `<b>请阅读并同意以下条款</b>
+        <div class="register-legal-links">
+          <button class="btn btn-sm" type="button" data-doc="terms">${esc(docs.terms.title)}</button>
+          <button class="btn btn-sm" type="button" data-doc="privacy">${esc(docs.privacy.title)}</button>
+        </div>
+        <label class="check legal-check"><input type="checkbox" required> 我已阅读并同意以上条款</label>`;
+      agree = controls.querySelector('input');
+      agree.addEventListener('change', sync);
+      controls.querySelectorAll('[data-doc]').forEach((btn) => {
+        btn.addEventListener('click', () => openRegistrationTerms(current, btn.dataset.doc));
+      });
+      sync();
+    } catch (e) {
+      status.textContent = '无法加载条款，请重试后再注册。';
+      retry.hidden = false;
+    }
+  }
+  retry.addEventListener('click', reload);
+  reload();
+  return { ready, reload, fields: () => docs?.enabled ? { legal_agreed: agree.checked, legal_version: docs.version } : {} };
 }
 
 /* ---------------- admin: legal editor card ---------------- */
 function legalEditorCard(s) {
   return `<div class="card"><div class="card-head"><div class="section-title">${icon('shield')}用户协议与隐私政策</div></div>
     <div class="card-body stack" style="gap:14px">
-      <div class="switch-row"><div><div class="sr-title">启用协议确认弹窗</div>
-        <div class="sr-desc">用户登录后必须先勾选同意才能继续使用；修改内容会自动提升版本号并重新要求确认。</div></div>
+      <div class="switch-row"><div><div class="sr-title">注册时必须同意条款</div>
+        <div class="sr-desc">启用后，新用户必须在注册时同意当前版本；修改内容会自动提升版本号，不影响已有用户登录。</div></div>
         <label class="switch"><input type="checkbox" id="s-legal-enabled" ${s.legal_enabled ? 'checked' : ''}></label></div>
       <div class="kv"><span class="k">当前版本</span><span class="v mono">v${s.legal_version || 1}</span></div>
       <div class="field"><label>协议标题</label><input class="input" id="s-legal-terms-title" value="${esc(s.legal_terms_title || '用户协议')}"></div>
@@ -4451,7 +4494,7 @@ async function renderMyOrders() {
   const online = new Set(['alipay', 'wxpay']);
   const statusOf = (o) => {
     if (o.status === 'pending') return online.has(o.channel) ? '待支付' : '等待确认';
-    return { paid: '已支付', canceled: '已取消', expired: '已过期' }[o.status] || o.status;
+    return { paid: '已支付', refunded: '已退款', closed: '已关闭', canceled: '已取消', expired: '已过期' }[o.status] || o.status;
   };
   const clsOf = (o) => {
     if (o.status === 'pending') return online.has(o.channel) ? 'badge-amber' : 'badge';
@@ -4478,7 +4521,7 @@ async function renderMyOrders() {
           ${o.status === 'paid' && o.kind !== 'topup' && !refundOf(o.order_no)
             ? `<button class="btn btn-sm btn-ghost" data-refund-request="${esc(o.order_no)}">申请退款</button>` : ''}
           ${(() => { const r = refundOf(o.order_no);
-            return r ? `<span class="badge ${r.status === 'approved' ? 'badge-green' : r.status === 'rejected' ? 'badge-rose' : 'badge-amber'}">${{approved:'已退款',rejected:'退款被拒',pending:'退款待审'}[r.status] || r.status}</span>` : ''; })()}
+            return r ? `<span class="badge ${r.status === 'approved' ? 'badge-green' : r.status === 'rejected' ? 'badge-rose' : 'badge-amber'}">${{approved:'已退款',rejected:'退款被拒',pending:'退款待审',awaiting_payout:'已审核，待打款',legacy_review:'历史退款需人工核对'}[r.status] || esc(r.status)}</span>` : ''; })()}
         </div></td>
       </tr>`).join('') || `<tr><td colspan="7">${emptyState('list', '还没有订单', '去套餐页挑一个吧。')}</td></tr>`}</tbody>
     </table></div></div>`;
@@ -4500,10 +4543,10 @@ async function renderWallet() {
   const pending = d.pending_topups || [];
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">WALLET</div><h1 class="page-title">我的钱包</h1>
-      <div class="page-desc">余额可直接购买套餐；退款审批通过后也会退到这里。</div></div></div>
+      <div class="page-desc">余额可直接购买套餐；选择退至余额的退款会退到这里。</div></div></div>
     <div class="card card-pad rise rise-2">
       <div class="row-between"><div class="tiny muted">当前余额</div>
-        <button class="btn btn-sm btn-primary" data-act="topup-open">${icon('plus')}充值</button></div>
+        ${(d.channels || []).length ? `<button class="btn btn-sm btn-primary" data-act="topup-open">${icon('plus')}充值</button>` : '<span class="tiny muted">暂未开放充值</span>'}</div>
       <div style="font-size:34px;font-weight:750;letter-spacing:-.02em;margin:6px 0">¥${esc(d.balance)}</div>
       ${pending.length ? `<div class="notice" style="margin-top:8px;border-color:rgba(251,191,36,.35);color:var(--amber)">${icon('alert')}<div>有 ${pending.length} 笔充值等待管理员确认。</div></div>` : ''}
     </div>
@@ -4530,6 +4573,8 @@ async function renderWallet() {
 
 function openTopupModal() {
   const channels = (state.wallet && state.wallet.channels) || [];
+  if (!channels.length) { toast('暂未开放充值', 'error'); return; }
+  const labels = { manual: '扫码转账（管理员确认）', alipay: '支付宝', wxpay: '微信支付' };
   openModal({
     title: '充值余额', body: `<div class="stack" style="gap:14px">
       <div class="field"><label>金额（元）</label>
@@ -4539,9 +4584,7 @@ function openTopupModal() {
         <input class="input" id="topup-amount" type="number" min="1" step="0.01" value="20"></div>
       <div class="field"><label>支付方式</label>
         <div class="row wrap" style="gap:8px">
-          <label class="pay-channel"><input type="radio" name="topup-ch" value="manual" checked><span>扫码转账（管理员确认）</span></label>
-          <label class="pay-channel"><input type="radio" name="topup-ch" value="alipay"><span>支付宝</span></label>
-          <label class="pay-channel"><input type="radio" name="topup-ch" value="wxpay"><span>微信支付</span></label>
+          ${channels.filter((c) => Object.hasOwn(labels, c)).map((c, i) => `<label class="pay-channel"><input type="radio" name="topup-ch" value="${c}" ${i === 0 ? 'checked' : ''}><span>${labels[c]}</span></label>`).join('')}
         </div></div>
       <div class="notice info">${icon('info')}<div>扫码转账后把订单号或截图发给管理员；在线支付会自动到账。</div></div>
     </div>`,
@@ -4552,7 +4595,8 @@ function openTopupModal() {
       }));
       root.querySelector('#topup-go').addEventListener('click', async () => {
         const amount = Number(root.querySelector('#topup-amount').value || 0);
-        const channel = root.querySelector('input[name=topup-ch]:checked').value;
+        const channel = root.querySelector('input[name=topup-ch]:checked')?.value;
+        if (!channel) return;
         if (!(amount > 0)) { toast('请输入金额', 'error'); return; }
         try {
           const res = await api('/api/wallet/topup', { method: 'POST', body: { amount, channel } });
@@ -4586,7 +4630,7 @@ async function openRefundModal(order) {
       <div class="card card-pad" style="background:var(--panel-2)">
         <div class="row-between"><span>套餐</span><b>${esc(order.plan_name)}</b></div>
         <div class="row-between"><span>金额</span><b class="mono">¥${esc(order.amount)}</b></div>
-        <div class="row-between"><span>支付方式</span><span class="tiny">${order.channel === 'manual' ? '扫码转账' : order.channel === 'alipay' ? '支付宝' : '微信'}</span></div>
+        <div class="row-between"><span>支付方式</span><span class="tiny">${{manual:'扫码转账',alipay:'支付宝',wxpay:'微信支付',balance:'余额支付'}[order.channel] || '其他'}</span></div>
       </div>
       <div class="field"><label>退款方式</label>
         <div class="stack" style="gap:8px">
@@ -4644,12 +4688,11 @@ async function renderAdminRefunds() {
   try { [list, topups] = await Promise.all([api('/api/admin/refunds'), api('/api/admin/topups')]); }
   catch (e) { $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return; }
   if (seq !== state.renderSeq) return;
-  const pendingRefunds = list.filter((r) => r.status === 'pending');
   const pendingTopups = (topups || []).filter((o) => o.status === 'pending');
-  const st = { pending: '待审批', approved: '已退款', rejected: '已拒绝' };
-  const cl = { pending: 'badge-amber', approved: 'badge-green', rejected: 'badge-rose' };
+  const st = { pending: '待审批', awaiting_payout: '已审核，待打款', approved: '已退款', rejected: '已拒绝', legacy_review: '历史退款需人工核对' };
+  const cl = { pending: 'badge-amber', awaiting_payout: 'badge-blue', approved: 'badge-green', rejected: 'badge-rose' };
   $('#view').innerHTML = `
-    ${adminHead('REFUNDS', '退款与充值审核', '退款审批通过后按用户选择的方式处理（退至余额/原路退回）；注意：退款不会自动收回已开通的套餐额度，需要时请到「用户与限额」手动调整。',
+    ${adminHead('REFUNDS', '退款与充值审核', '余额退款在审批通过时到账；外部退款需实际打款后再确认。退款完成时收回本单权益。',
       `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
     <div class="section-head"><div class="section-title">${icon('wallet')}待确认充值（${pendingTopups.length}）</div></div>
     <div class="card"><div class="table-wrap"><table class="table">
@@ -4680,6 +4723,7 @@ async function renderAdminRefunds() {
         <td class="th-right"><div class="table-actions">
           ${r.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-refund-approve="${r.id}">同意退款</button>
             <button class="btn btn-sm btn-ghost" data-refund-reject="${r.id}">拒绝</button>` : ''}
+          ${r.status === 'awaiting_payout' ? `<button class="btn btn-sm btn-primary" data-refund-confirm="${r.id}">确认已打款</button>` : ''}
         </div></td></tr>`).join('') || `<tr><td colspan="8">${emptyState('inbox', '没有退款申请')}</td></tr>`}</tbody>
     </table></div></div>`;
   state.adminRefunds = list;
@@ -5182,7 +5226,7 @@ async function openTicketDetail(ticketId, admin = false) {
   const replies = t.replies || [];
   const closed = t.status === 'closed';
   openModal({
-    title: `工单 #${t.id} · ${t.subject}`, sub: `${admin ? `${t.username} · ` : ''}${t.category_label} · ${t.status_label}`,
+    title: `工单 #${t.id} · ${t.subject}`, sub: `${admin ? `${esc(t.username)} · ` : ''}${esc(t.category_label)} · ${esc(t.status_label)}`,
     wide: true,
     body: `<div class="stack" style="gap:12px">
       <div class="card card-pad" style="background:var(--panel-2)">
@@ -5203,6 +5247,11 @@ async function openTicketDetail(ticketId, admin = false) {
       ${!closed ? `<button class="btn btn-primary" id="tk-send">${icon('send')}发送</button>` : ''}`,
     onMount(root) {
       const send = root.querySelector('#tk-send');
+      if (!admin && t.unread && t.last_admin_reply_id) {
+        api(`/api/tickets/${t.id}/read`, { method: 'POST', body: { reply_id: t.last_admin_reply_id } })
+          .then(async () => { await refreshMe(); if (state.route === 'tickets') renderTickets(); })
+          .catch((err) => toast(err.message, 'error'));
+      }
       if (send) send.addEventListener('click', async () => {
         const body = root.querySelector('#tk-reply').value.trim();
         if (!body) { toast('请填写内容', 'error'); return; }
