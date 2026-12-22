@@ -43,7 +43,7 @@ log = logging.getLogger("cloudshare.api")
 
 SESSION_COOKIE = "cs_session"
 SESSION_DAYS = 30
-API_VERSION = "1.22.2"
+API_VERSION = "1.22.3"
 
 
 class ApiError(Exception):
@@ -1526,7 +1526,9 @@ class App:
             raise ApiError("用户不存在", 404, "not_found")
         if user["id"] == self.user["id"]:
             raise ApiError("不能删除自己", 400, "self")
+        plans.expire_mixed_orders(user['id'])
         with db.write_transaction() as conn:
+            self._check_pending_balance_orders(conn, user['id'])
             tickets.delete_user_data(conn, user["id"])
             conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
             conn.execute("DELETE FROM messages WHERE sender_id=? OR receiver_id=?", (user["id"], user["id"]))
@@ -1626,6 +1628,12 @@ class App:
             raise ApiError(str(exc), 400, "bad_close")
         return {"ok": True, "data": item}
 
+    @staticmethod
+    def _check_pending_balance_orders(conn, user_id):
+        if conn.execute("SELECT 1 FROM orders WHERE user_id=? AND status='pending' "
+                        "AND balance_applied_cents>0 LIMIT 1", (user_id,)).fetchone():
+            raise ApiError('有余额抵扣订单待确认，请先处理订单再注销账号', 409, 'pending_balance_order')
+
     @route("POST", r"/api/auth/delete")
     def delete_self(self, ctx):
         """用户主动注销账号：校验密码 + 二次确认，清理任务缓存后释放用户名。"""
@@ -1641,21 +1649,13 @@ class App:
 
         uid = int(self.user["id"])
         uname = self.user["username"]
+        plans.expire_mixed_orders(uid)
         balance = wallet.balance(uid)
 
-        # 清理本地缓存目录（任务文件）
-        with db.db() as conn:
+        with db.write_transaction() as conn:
+            self._check_pending_balance_orders(conn, uid)
             paths = [r[0] for r in conn.execute(
                 "SELECT storage_path FROM tasks WHERE user_id=? AND storage_path<>''", (uid,))]
-        cleaned = 0
-        for pth in paths:
-            try:
-                shutil.rmtree(pth, ignore_errors=True)
-                cleaned += 1
-            except Exception:
-                pass
-
-        with db.write_transaction() as conn:
             task_count = conn.execute("SELECT COUNT(*) FROM tasks WHERE user_id=?", (uid,)).fetchone()[0]
             tickets.delete_user_data(conn, uid)
             # 清掉与账号强相关的数据（任务行保留以便历史可追溯）
@@ -1684,6 +1684,13 @@ class App:
             else:
                 conn.execute("DELETE FROM users WHERE id=?", (uid,))
                 renamed = ""
+        cleaned = 0
+        for pth in paths:
+            try:
+                shutil.rmtree(pth)
+                cleaned += 1
+            except OSError:
+                pass
         db.audit("user.self_delete",
                  f"{uname}（余额 ¥{balance / 100:.2f}，任务 {task_count}，清理缓存 {cleaned}）",
                  actor_id=uid, actor_name=uname, ip=ctx.get("ip") or "")
@@ -2147,6 +2154,7 @@ class App:
 
     @route("GET", r"/api/plans")
     def plan_catalog(self, ctx):
+        plans.expire_mixed_orders(self.user['id'])
         settings = db.all_settings()
         if not settings.get("plans_enabled"):
             return {"ok": True, "data": {"enabled": False, "plans": [], "channels": [],
@@ -2160,6 +2168,7 @@ class App:
             "enabled": True,
             "plans": [plans.plan_json(r) for r in rows],
             "channels": self._pay_channels(),
+            "balance_cents": wallet.balance(self.user['id']),
             "currency": settings.get("pay_currency", "CNY"),
             "manual_note": settings.get("pay_manual_note", ""),
             "pending_orders": len([o for o in plans.user_orders(self.user["id"], 20)
@@ -2174,6 +2183,7 @@ class App:
     # ------------------------------------------------------------------
     @route("GET", r"/api/wallet")
     def my_wallet(self, ctx):
+        plans.expire_mixed_orders(self.user['id'])
         pending = [o for o in wallet.pending_topups(200)
                    if int(o["user_id"]) == int(self.user["id"]) and o["status"] == "pending"]
         return {"ok": True, "data": {
@@ -2410,7 +2420,8 @@ class App:
         if not row or not row["enabled"]:
             raise ApiError("套餐不存在或已下架", 404, "plan_missing")
         channel = str(body.get("channel") or "").strip()
-        available = self._pay_channels()
+        plans.expire_mixed_orders(self.user['id'])
+        available = self._pay_channels(settings=settings)
         if channel not in available:
             raise ApiError("该支付方式暂不可用", 400, "channel_unavailable")
         try:
@@ -2419,13 +2430,20 @@ class App:
             quantity = 1
         quantity = max(1, min(99, quantity))
         plan = plans.plan_json(row)
+        applied = body.get('balance_applied_cents', 0)
+        if type(applied) is not int or applied < 0 or (applied and channel != 'manual'):
+            raise ApiError('余额抵扣仅支持扫码转账，且金额必须有效', 400, 'bad_balance_amount')
         if channel == "balance":
             try:
                 order = plans.purchase_with_balance(self.user, row, quantity=quantity)
             except ValueError as exc:
                 raise ApiError(str(exc), 400, "purchase_failed")
             return {"ok": True, "data": order}
-        order = plans.create_order(self.user, row, channel, quantity=quantity)
+        try:
+            order = plans.create_order(self.user, row, channel, quantity=quantity,
+                                       balance_applied_cents=applied)
+        except ValueError as exc:
+            raise ApiError(str(exc), 400, 'purchase_failed')
         notify_base = self._notify_base(ctx)
         try:
             if channel == "manual":
@@ -2505,6 +2523,7 @@ class App:
 
     @route("GET", r"/api/orders")
     def list_orders(self, ctx):
+        plans.expire_mixed_orders(self.user['id'])
         settings = db.all_settings()
         items = plans.user_orders(self.user["id"], 20)
         for it in items:
@@ -2517,10 +2536,8 @@ class App:
         row = plans.get_order(order_no)
         if not row or int(row["user_id"]) != int(self.user["id"]):
             raise ApiError("订单不存在", 404, "not_found")
-        if row["status"] != "pending":
+        if not plans.close_order(order_no, status='canceled', user_id=int(self.user['id'])):
             raise ApiError("该订单不能取消", 400, "bad_status")
-        with db.db() as conn:
-            conn.execute("UPDATE orders SET status='canceled' WHERE order_no=?", (order_no,))
         db.audit("order.cancel", order_no, actor_id=self.user["id"],
                  actor_name=self.user["username"])
         return {"ok": True}
@@ -2531,6 +2548,9 @@ class App:
         if not row or (int(row["user_id"]) != int(self.user["id"])
                        and self.user["role"] != "admin"):
             raise ApiError("订单不存在", 404, "not_found")
+        if row['status'] == 'pending' and row['balance_applied_cents'] and row['expires_at'] <= int(time.time()):
+            plans.close_order(order_no, status='expired')
+            row = plans.get_order(order_no)
         data = plans.order_json(row)
         if row["status"] == "pending" and row["channel"] == "manual":
             settings = db.all_settings()
@@ -2749,6 +2769,7 @@ class App:
 
     @route("GET", r"/api/admin/orders", admin=True)
     def admin_orders(self, ctx):
+        plans.expire_mixed_orders()
         with db.db() as conn:
             rows = conn.execute(
                 "SELECT o.*, u.username FROM orders o LEFT JOIN users u ON u.id=o.user_id "
@@ -2766,7 +2787,8 @@ class App:
         if not order:
             raise ApiError("订单不存在", 404, "not_found")
         try:
-            result = plans.mark_paid(order_no, trade_no="MANUAL", raw="marked by admin")
+            result = plans.mark_paid(order_no, trade_no="MANUAL", raw="marked by admin",
+                                     manual_received_cents=ctx['body'].get('external_amount_cents'))
         except ValueError as exc:
             raise ApiError(str(exc), 409, "settlement_failed")
         if not result or result["status"] != "paid":
@@ -2777,7 +2799,8 @@ class App:
 
     @route("POST", r"/api/admin/orders/([A-Za-z0-9]+)/close", admin=True)
     def admin_order_close(self, ctx, order_no):
-        plans.close_order(order_no)
+        if not plans.close_order(order_no):
+            raise ApiError('该订单不能关闭', 400, 'bad_status')
         return {"ok": True}
 
     def _read_raw(self, handler) -> bytes:
@@ -2810,6 +2833,7 @@ class App:
         return int(own[0] or 0), int(review or 0)
 
     def _me_payload(self, user: dict) -> dict[str, Any]:
+        plans.expire_mixed_orders(user['id'])
         settings = db.all_settings()
         usage = services.usage_summary(user)
         docs = legal.status(user, settings)

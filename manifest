@@ -1,5 +1,5 @@
 appname               = cloudshare
-version               = 1.22.2
+version               = 1.22.3
 display_name          = 云盘共享
 desc                  = 把夸克、百度网盘、123 云盘和 WebDAV 变成家人朋友都能用的私人网盘。支持扫码 / Cookie / 飞牛百度网盘应用联动接入，用户提交分享链接后由 NAS 自动下载到本地，再按配额与限速取回。
 maintainer            = cloudshare
@@ -11,4 +11,4 @@ desktop_applaunchname = cloudshare.main
 service_port          = 19021
 checkport             = true
 ctl_stop              = true
-changelog             = 1.22.2：修复注册条款、退款与套餐权益、券及充值、工单通知、网盘权限和文件下载；本机验收版本。
+changelog             = 1.22.3：套餐支付支持余额不足时先抵扣余额、扫码补差额（也可付全款）；订单、取消、过期与退款同步列出抵扣金额和差额。

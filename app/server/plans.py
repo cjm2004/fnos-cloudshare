@@ -311,6 +311,9 @@ def sweep_expired() -> int:
 # orders
 # --------------------------------------------------------------------------
 def order_json(row) -> dict[str, Any]:
+    total = int(row["amount_cents"] or 0)
+    applied = int(row["balance_applied_cents"] or 0)
+    due = 0 if row["channel"] == "balance" else total - applied
     return {
         "order_no": row["order_no"],
         "plan_id": row["plan_id"],
@@ -318,6 +321,10 @@ def order_json(row) -> dict[str, Any]:
         "quantity": int(row["quantity"] or 1) if "quantity" in row.keys() else 1,
         "amount_cents": int(row["amount_cents"] or 0),
         "amount": payments.money(row["amount_cents"]),
+        "balance_applied_cents": applied,
+        "balance_applied": payments.money(applied),
+        "external_amount_cents": due,
+        "external_amount": payments.money(due),
         "channel": row["channel"],
         "kind": row["kind"] if "kind" in row.keys() else "plan",
         "status": row["status"],
@@ -337,22 +344,34 @@ def get_order(order_no: str):
             "SELECT * FROM orders WHERE order_no=?", (order_no,)).fetchone())
 
 
-def create_order(user: dict, plan: dict, channel: str, quantity: int = 1) -> dict[str, Any]:
+def create_order(user: dict, plan: dict, channel: str, quantity: int = 1, *,
+                 balance_applied_cents: int = 0) -> dict[str, Any]:
     if channel not in payments.CHANNELS:
         raise ValueError("不支持的支付方式")
+    if type(balance_applied_cents) is not int or balance_applied_cents < 0:
+        raise ValueError("余额抵扣金额无效")
+    if balance_applied_cents and channel != 'manual':
+        raise ValueError("余额加差额仅支持扫码转账")
     with db.write_transaction() as conn:
-        return order_json(_create_order(conn, user, plan, channel, quantity))
+        order = _create_order(conn, user, plan, channel, quantity, balance_applied_cents)
+        if balance_applied_cents:
+            import wallet
+            wallet.debit(user['id'], balance_applied_cents, 'order_hold',
+                         note='待支付订单余额抵扣', ref=order['order_no'], conn=conn)
+        return order_json(order)
 
 
-def _create_order(conn, user, plan, channel, quantity):
+def _create_order(conn, user, plan, channel, quantity, applied=0):
     quantity = max(1, min(99, int(quantity or 1)))
     now, order_no = int(time.time()), payments.new_order_no()
     amount = int(plan['price_cents'] or 0) * quantity
+    if applied and applied >= amount:
+        raise ValueError('抵扣金额必须小于订单总额；余额充足可选余额支付')
     conn.execute(
         'INSERT INTO orders(order_no,user_id,plan_id,plan_name,quantity,amount_cents,channel,'
-        'created_at,expires_at,plan_snapshot) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        'created_at,expires_at,plan_snapshot,balance_applied_cents) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
         (order_no, user['id'], plan['id'], plan['name'], quantity, amount, channel, now,
-         now + 1800, json.dumps(_terms(plan), ensure_ascii=False)))
+         now + (86400 if applied else 1800), json.dumps(_terms(plan), ensure_ascii=False), applied))
     return conn.execute('SELECT * FROM orders WHERE order_no=?', (order_no,)).fetchone()
 
 
@@ -384,7 +403,8 @@ def _settle(conn, order, trade_no, raw):
     return order_json(conn.execute('SELECT * FROM orders WHERE order_no=?', (order['order_no'],)).fetchone())
 
 
-def mark_paid(order_no: str, trade_no: str = "", raw: str = "") -> dict[str, Any] | None:
+def mark_paid(order_no: str, trade_no: str = "", raw: str = "", *,
+              manual_received_cents: int | None = None) -> dict[str, Any] | None:
     """Settle an order and its associated balance/grant atomically."""
     with db.write_transaction() as conn:
         row = conn.execute("SELECT * FROM orders WHERE order_no=?", (order_no,)).fetchone()
@@ -392,15 +412,48 @@ def mark_paid(order_no: str, trade_no: str = "", raw: str = "") -> dict[str, Any
             return None
         if row['status'] != 'pending' or row['channel'] == 'balance':
             return order_json(row)
+        if row['balance_applied_cents'] and row['expires_at'] <= int(time.time()):
+            _close_pending(conn, row, 'expired')
+            return order_json(conn.execute('SELECT * FROM orders WHERE order_no=?', (order_no,)).fetchone())
+        if row['balance_applied_cents']:
+            due = row['amount_cents'] - row['balance_applied_cents']
+            if row['channel'] != 'manual' or type(manual_received_cents) is not int or manual_received_cents != due:
+                raise ValueError('请核实实际转账差额后再确认到账')
         result = _settle(conn, row, trade_no, raw)
     db.audit('order.paid', order_no, actor_id=row['user_id'])
     return result
 
 
-def close_order(order_no: str) -> None:
+def close_order(order_no: str, *, status: str = 'closed', user_id: int | None = None) -> bool:
+    if status not in ('closed', 'canceled', 'expired'):
+        raise ValueError('无效的订单状态')
+    with db.write_transaction() as conn:
+        order = conn.execute('SELECT * FROM orders WHERE order_no=?', (order_no,)).fetchone()
+        if not order or order['status'] != 'pending' or (user_id is not None and order['user_id'] != user_id):
+            return False
+        if status == 'expired' and (not order['balance_applied_cents'] or order['expires_at'] > int(time.time())):
+            return False
+        _close_pending(conn, order, status)
+    return True
+
+
+def _close_pending(conn, order, status):
+    if order['balance_applied_cents']:
+        import wallet
+        wallet.credit(order['user_id'], order['balance_applied_cents'], 'order_release',
+                      note='未完成订单退回抵扣余额', ref=order['order_no'], conn=conn)
+    conn.execute('UPDATE orders SET status=? WHERE order_no=?', (status, order['order_no']))
+
+
+def expire_mixed_orders(user_id: int | None = None) -> int:
+    query = "SELECT order_no FROM orders WHERE status='pending' AND balance_applied_cents>0 AND expires_at<=?"
+    args = (int(time.time()),)
+    if user_id is not None:
+        query += ' AND user_id=?'
+        args += (user_id,)
     with db.db() as conn:
-        conn.execute("UPDATE orders SET status='closed' WHERE order_no=? AND status='pending'",
-                     (order_no,))
+        rows = conn.execute(query, args).fetchall()
+    return sum(close_order(row['order_no'], status='expired') for row in rows)
 
 
 def user_orders(user_id: int, limit: int = 20) -> list[dict[str, Any]]:

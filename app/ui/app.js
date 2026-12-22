@@ -3228,7 +3228,7 @@ document.addEventListener('click', async (e) => {
   const refundApprove = e.target.closest('[data-refund-approve]');
   if (refundApprove) {
     const r = (state.adminRefunds || []).find((x) => String(x.id) === String(refundApprove.dataset.refundApprove));
-    const who = r ? `${r.username || ''} 的订单 ${r.order_no}，退款 ¥${r.amount}` : '该订单';
+     const who = r ? `${r.username || ''} 的订单 ${r.order_no}，退款合计 ¥${r.amount}${r.external_refund_cents > 0 && r.wallet_refund_cents > 0 ? `（转账 ¥${r.external_refund}，退余额 ¥${r.wallet_refund}）` : ''}` : '该订单';
     const how = r && r.refund_method === 'qr' ? '，审核通过后请线下转账，再确认已打款'
       : r && r.refund_method === 'original' ? '，审核通过后请在商户后台退款，再确认已打款'
       : '，将进入其余额';
@@ -3241,7 +3241,9 @@ document.addEventListener('click', async (e) => {
   }
   const refundConfirm = e.target.closest('[data-refund-confirm]');
   if (refundConfirm) {
-    if (!await confirmAction('确认已打款', '仅在核实线下转账或渠道退款成功后确认。确认后会收回本单权益。')) return;
+    const r = (state.adminRefunds || []).find((x) => String(x.id) === refundConfirm.dataset.refundConfirm);
+    const split = r?.wallet_refund_cents ? `仅需外部打款 ¥${r.external_refund}，确认后 ¥${r.wallet_refund} 会自动退至余额。` : '';
+    if (!await confirmAction('确认已打款', `${split}核实外部退款成功后再确认，系统会收回本单权益。`)) return;
     try {
       await api(`/api/admin/refunds/${refundConfirm.dataset.refundConfirm}/confirm`, { method: 'POST', body: {} });
       toast('已确认退款完成', 'success'); renderAdminRefunds();
@@ -3296,7 +3298,7 @@ document.addEventListener('click', async (e) => {
   }
   const orderCancel = e.target.closest('[data-order-cancel]');
   if (orderCancel) {
-    const ok = await confirmAction('取消订单', '取消后需要重新下单。');
+    const ok = await confirmAction('取消订单', '请仅在未转账时取消。取消后，本单抵扣的余额会自动退回。');
     if (!ok) return;
     try { await api(`/api/orders/${orderCancel.dataset.orderCancel}/cancel`, { method: 'POST' });
       toast('订单已取消', 'success'); await refreshMe(); renderMyOrders(); }
@@ -3399,9 +3401,14 @@ document.addEventListener('click', async (e) => {
   }
   const orderPaid = e.target.closest('[data-order-paid]');
   if (orderPaid) {
-    const ok = await confirmAction('确认到账', '确认后将为该用户开通对应套餐。');
+    const order = (state.adminOrders || []).find((x) => x.order_no === orderPaid.dataset.orderPaid);
+    if (!order) return;
+    const ok = await confirmAction('确认到账', order.balance_applied_cents > 0
+      ? `请核实实际收到差额 ¥${order.external_amount}，不要按订单总额收款。确认后开通套餐。`
+      : '确认后将为该用户开通对应套餐。');
     if (!ok) return;
-    try { await api(`/api/admin/orders/${orderPaid.dataset.orderPaid}/paid`, { method: 'POST' }); toast('已开通', 'success'); renderAdminOrders(); }
+    try { await api(`/api/admin/orders/${order.order_no}/paid`, { method: 'POST',
+      body: order.balance_applied_cents > 0 ? { external_amount_cents: order.external_amount_cents } : {} }); toast('已开通', 'success'); renderAdminOrders(); }
     catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -3605,7 +3612,7 @@ async function renderPlans() {
   }
   const plan = d.plan || {};
   const plans0 = d.plans || [];
-  const balanceCents = state.me.balance_cents || 0;
+  const balanceCents = d.balance_cents ?? (state.me.balance_cents || 0);
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">PLANS</div><h1 class="page-title">套餐</h1>
       <div class="page-desc">套餐额度叠加在你原有配额上，先消耗原有额度再消耗套餐额度；限速与并发取更快/更多的一方；续费在当前到期时间上顺延。</div></div></div>
@@ -3613,7 +3620,7 @@ async function renderPlans() {
       <div class="row-between" style="flex-wrap:wrap;gap:10px">
         <div><div class="tiny muted">我的余额</div>
           <div style="font-size:26px;font-weight:750;letter-spacing:-.02em">¥${esc((balanceCents / 100).toFixed(2))}</div>
-          <div class="tiny muted">购买套餐时可直接用余额抵扣，余额不足时请先充值。</div></div>
+          <div class="tiny muted">可用余额全额付款；余额不足时，扫码转账可选择抵扣余额后补差额。</div></div>
         <div class="row" style="gap:8px">
           <a class="btn btn-sm" href="#/wallet">${icon('list')}收支明细</a>
           <button class="btn btn-sm btn-primary" data-act="topup-open">${icon('plus')}充值</button>
@@ -3638,8 +3645,8 @@ async function renderPlans() {
     ${d.orders && d.orders.length ? `<div class="section-head mt28"><div class="section-title">${icon('list')}我的订单</div></div>
       <div class="card card-pad">${d.orders.map((o) => `<div class="order-row">
         <div><b>${esc(o.plan_name)}${o.quantity > 1 ? ` <span class="badge">×${o.quantity}</span>` : ''}</b><div class="tiny muted">${esc(o.order_no)} · ${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</div></div>
-        <div class="row" style="gap:10px"><span class="mono">¥${esc(o.amount)}</span>
-        <span class="badge ${o.status === 'paid' ? 'badge-green' : o.status === 'closed' ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : o.status === 'closed' ? '已关闭' : '待支付'}</span></div>
+        <div class="stack" style="gap:4px;align-items:flex-end"><div class="row" style="gap:10px"><span class="mono">¥${esc(o.amount)}</span>
+        <span class="badge ${o.status === 'paid' ? 'badge-green' : ['closed', 'canceled', 'expired'].includes(o.status) ? 'badge-rose' : 'badge-amber'}">${esc(({paid:'已支付',refunded:'已退款',closed:'已关闭',canceled:'已取消',expired:'已过期'})[o.status] || (o.status === 'pending' ? '待支付' : o.status))}</span></div>${mixedOrderAmounts(o)}</div>
       </div>`).join('')}</div>` : ''}`;
   state.planCatalog = d;
 }
@@ -3648,11 +3655,13 @@ function openBuyModal(planId) {
   const d = state.planCatalog || {};
   const plan = (d.plans || []).find((p) => String(p.id) === String(planId));
   if (!plan) return;
-  const balanceCents = state.me.balance_cents || 0;
+  const balanceCents = d.balance_cents ?? (state.me.balance_cents || 0);
   const unitCents = Math.round(Number(plan.price) * 100);
-  const hasBalanceChannel = (d.channels || []).includes('balance');
   const channels = (d.channels || []).filter((c) => ['manual', 'alipay', 'wxpay', 'balance'].includes(c));
-  const label = { manual: '联系管理员 / 手动确认', alipay: '支付宝', wxpay: '微信支付', balance: '余额支付' };
+  const choices = [...channels];
+  if (channels.includes('manual') && balanceCents > 0) choices.push('manual_balance');
+  const label = { manual: '扫码转账（付全款）', manual_balance: '余额抵扣 + 扫码补差额', alipay: '支付宝', wxpay: '微信支付', balance: '余额支付' };
+  const money = (cents) => `¥${(cents / 100).toFixed(2)}`;
   const qtyMax = 99;
   const body = `<div class="stack" style="gap:14px">
     <div class="card card-pad" style="background:var(--panel-2)">
@@ -3674,7 +3683,7 @@ function openBuyModal(planId) {
     </div>
     <div class="field"><label>支付方式</label>
       <div class="stack" style="gap:8px" id="buy-channels">
-        ${channels.map((c) => {
+        ${choices.map((c) => {
           const isBalance = c === 'balance';
           const disabled = isBalance && balanceCents < unitCents;
           return `<label class="pay-channel ${disabled ? 'disabled' : ''}"><input type="radio" name="paych" value="${c}" ${disabled ? 'disabled' : ''}><span>${icon('wallet')}${label[c]}<em data-ch="${c}"></em></span></label>`;
@@ -3712,6 +3721,16 @@ function openBuyModal(planId) {
         // 余额渠道可用性/文案
         root.querySelectorAll('[data-ch]').forEach((el) => {
           const c = el.dataset.ch;
+          if (c === 'manual_balance') {
+            const box = el.closest('label');
+            const radio = box.querySelector('input');
+            const usable = balanceCents > 0 && balanceCents < total;
+            box.style.display = usable ? '' : 'none';
+            radio.disabled = !usable;
+            if (!usable) radio.checked = false;
+            el.textContent = usable ? `抵扣 ${money(balanceCents)}，还需转账 ${money(total - balanceCents)}` : '';
+            return;
+          }
           if (c !== 'balance') { el.textContent = ''; return; }
           const radio = el.closest('label').querySelector('input');
           const enough = balanceCents >= total;
@@ -3736,13 +3755,19 @@ function openBuyModal(planId) {
       qtyInput.addEventListener('input', sync);
       qtyInput.addEventListener('blur', sync);
       sync();
+      let submitting = false;
       goBtn?.addEventListener('click', async () => {
-        const channel = (root.querySelector('input[name=paych]:checked') || {}).value;
-        if (!channel) { toast('请选择支付方式', 'error'); return; }
+        if (submitting) return;
+        const choice = root.querySelector('input[name=paych]:checked:not(:disabled)')?.value;
+        if (!choice) { toast('请选择支付方式', 'error'); return; }
+        const mixed = choice === 'manual_balance';
+        const channel = mixed ? 'manual' : choice;
         const quantity = readQty();
+        submitting = true;
         goBtn.dataset.loading = 'true';
         try {
-          const order = await api('/api/orders', { method: 'POST', body: { plan_id: plan.id, channel, quantity } });
+          const order = await api('/api/orders', { method: 'POST', body: { plan_id: plan.id, channel, quantity,
+            ...(mixed ? { balance_applied_cents: balanceCents } : {}) } });
           if (order.status === 'paid') {
             await refreshMe();
             toast('余额支付成功，套餐已开通', 'success');
@@ -3751,9 +3776,10 @@ function openBuyModal(planId) {
           }
           if (order.pay_url) { window.open(order.pay_url, '_blank'); toast('已打开支付页面，支付完成后自动开通', 'success'); closeModal(); return; }
           if (order.code_url) { openPayQr(order); return; }
+          if (mixed) await refreshMe();
           openManualPay(order);
         } catch (e) { toast(e.message, 'error'); }
-        finally { if (goBtn) goBtn.dataset.loading = 'false'; }
+        finally { submitting = false; if (goBtn) goBtn.dataset.loading = 'false'; }
       });
     },
   });
@@ -3761,11 +3787,15 @@ function openBuyModal(planId) {
 
 function openManualPay(order) {
   const qrs = order.qrs || [];
+  const mixed = order.balance_applied_cents > 0;
   openModal({
     title: '扫码付款', sub: `订单 ${order.order_no}`,
     body: `<div class="stack" style="gap:14px">
       <div class="row-between"><span>套餐</span><b>${esc(order.plan_name)}</b></div>
-      <div class="row-between"><span>金额</span><b class="mono" style="font-size:18px">¥${esc(order.amount)}</b></div>
+      ${mixed ? `<div class="row-between"><span>订单总额</span><b class="mono">¥${esc(order.amount)}</b></div>
+      <div class="row-between"><span>已抵扣余额</span><b class="mono">¥${esc(order.balance_applied)}</b></div>` : ''}
+      <div class="row-between"><span>${mixed ? '请只转账差额' : '应转账金额'}</span><b class="mono" style="font-size:18px">¥${esc(order.external_amount ?? order.amount)}</b></div>
+      ${mixed ? `<div class="hint">请在 ${new Date(order.expires_at * 1000).toLocaleString('zh-CN')} 前联系管理员确认到账。未付款可取消订单，抵扣余额会退回；已转账请勿取消，超时请联系管理员核对。</div>` : ''}
       <div class="field"><label>订单号</label>
         <div class="row" style="gap:8px"><input class="input mono" readonly value="${esc(order.order_no)}" id="pay-order-no" style="flex:1">
         <button class="btn" data-copy="${esc(order.order_no)}">复制</button></div>
@@ -3777,6 +3807,12 @@ function openManualPay(order) {
       <div class="tiny muted">管理员确认到账后套餐自动开通；可稍后在「套餐」页刷新查看。</div>
     </div>`,
     foot: `<button class="btn btn-ghost" data-modal-close>稍后付款</button><a class="btn btn-primary" href="#/plans">刷新套餐</a>`,
+    onClose() {
+      refreshMe().then(() => {
+        if (state.route === 'plans') renderPlans();
+        else if (state.route === 'orders') renderMyOrders();
+      }).catch(() => {});
+    },
   });
 }
 
@@ -3967,6 +4003,7 @@ async function renderAdminOrders() {
     $('#view').innerHTML = `<div class="card card-pad">${emptyState('alert', '加载失败', e.message)}</div>`; return;
   }
   if (seq !== state.renderSeq) return;
+  state.adminOrders = list;
   $('#view').innerHTML = `
     ${adminHead('ORDERS', '订单', '手动支付（联系管理员）需要在这里确认到账；在线支付会自动回调开通。', `<button class="btn" data-act="admin-refresh">${icon('refresh')}刷新</button>`)}
     <div class="card"><div class="table-wrap"><table class="table">
@@ -3975,9 +4012,9 @@ async function renderAdminOrders() {
         <td class="mono tiny">${esc(o.order_no)}</td>
         <td>${esc(o.username || '-')}</td>
         <td>${esc(o.plan_name)}${o.quantity > 1 ? ` <span class="badge">×${o.quantity}</span>` : ''}</td>
-        <td class="mono">¥${esc(o.amount)}</td>
+        <td class="mono">¥${esc(o.amount)}${mixedOrderAmounts(o)}</td>
         <td>${esc({ wxpay: '微信', alipay: '支付宝', manual: '手动/扫码' }[o.channel] || o.channel)}</td>
-        <td><span class="badge ${o.status === 'paid' ? 'badge-green' : (o.status === 'closed' || o.status === 'canceled') ? 'badge-rose' : 'badge-amber'}">${o.status === 'paid' ? '已支付' : (o.status === 'closed' || o.status === 'canceled') ? '已关闭' : (o.channel === 'manual' ? '待确认' : '待支付')}</span></td>
+        <td><span class="badge ${o.status === 'paid' ? 'badge-green' : o.status === 'pending' ? 'badge-amber' : 'badge'}">${esc(({paid:'已支付',closed:'已关闭',canceled:'已取消',expired:'已过期',refunded:'已退款'})[o.status] || (o.channel === 'manual' ? '待确认' : '待支付'))}</span></td>
         <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
         <td class="th-right"><div class="table-actions">
           ${o.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-order-paid="${esc(o.order_no)}">确认到账</button>
@@ -4479,6 +4516,15 @@ function legalEditorCard(s) {
 }
 
 /* ---------------- my orders ---------------- */
+function mixedOrderAmounts(o) {
+  if (!(o.balance_applied_cents > 0)) return '';
+  if (['closed', 'canceled', 'expired'].includes(o.status)) {
+    return `<div class="tiny muted">抵扣 ¥${esc(o.balance_applied)} 已退回</div>`;
+  }
+  if (o.status === 'refunded') return '';
+  return `<div class="tiny muted">余额抵扣 ¥${esc(o.balance_applied)}<br>转账差额 ¥${esc(o.external_amount)}</div>`;
+}
+
 async function renderMyOrders() {
   if (!state.me) { renderAuth(); return; }
   const seq = ++state.renderSeq;
@@ -4505,14 +4551,14 @@ async function renderMyOrders() {
   $('#view').innerHTML = `
     <div class="page-head rise"><div><div class="eyebrow">ORDERS</div><h1 class="page-title">我的订单</h1>
       <div class="page-desc">扫码付款后把订单号或截图发给管理员，管理员确认到账后套餐会自动开通。</div></div></div>
-    ${pending.length ? `<div class="notice info rise">${icon('info')}<div>你有 ${pending.length} 笔等待管理员确认的订单。已经扫码付款的，把订单号或截图发给管理员即可；还没付的点「查看收款码」重新扫码。</div></div>` : ''}
+    ${pending.length ? `<div class="notice info rise">${icon('info')}<div>你有 ${pending.length} 笔等待管理员确认的订单。已付款的把订单号或截图发给管理员；余额抵扣的请只转账差额；还没付的点「查看收款码」重新扫码。</div></div>` : ''}
     <div class="card mt16"><div class="table-wrap"><table class="table">
       <thead><tr><th>订单号</th><th>套餐</th><th>金额</th><th>渠道</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
       <tbody>${list.map((o) => `<tr>
         <td class="mono tiny">${esc(o.order_no)}</td>
         <td>${esc(o.plan_name)}${o.quantity > 1 ? ` <span class="badge">×${o.quantity}</span>` : ''}</td>
-        <td class="nowrap">¥${esc(o.amount)}</td>
-        <td>${o.channel === 'manual' ? '手动/扫码' : o.channel === 'alipay' ? '支付宝' : '微信'}</td>
+        <td class="nowrap">¥${esc(o.amount)}${mixedOrderAmounts(o)}</td>
+        <td>${esc(({manual:'手动/扫码',alipay:'支付宝',wxpay:'微信',balance:'余额支付'})[o.channel] || o.channel)}</td>
         <td><span class="badge ${clsOf(o)}">${statusOf(o)}</span></td>
         <td class="tiny muted">${new Date(o.created_at * 1000).toLocaleString('zh-CN')}</td>
         <td class="th-right"><div class="table-actions">
@@ -4712,7 +4758,8 @@ async function renderAdminRefunds() {
       <thead><tr><th>订单号</th><th>用户</th><th>金额</th><th>方式</th><th>理由</th><th>状态</th><th>时间</th><th class="th-right">操作</th></tr></thead>
       <tbody>${list.map((r) => `<tr>
         <td class="mono tiny">${esc(r.order_no)}</td><td>${esc(r.username || '-')}</td>
-        <td class="mono">¥${esc(r.amount)}</td>
+        <td class="mono">¥${esc(r.amount)}${r.external_refund_cents > 0 && r.wallet_refund_cents > 0
+          ? `<div class="tiny muted">外部退 ¥${esc(r.external_refund)}<br>余额退 ¥${esc(r.wallet_refund)}</div>` : ''}</td>
         <td><div class="stack" style="gap:4px">${esc(r.refund_method_label || '退至余额')}
           ${r.refund_method === 'qr' && r.qr_account ? `<img src="${r.qr_account}" class="qr-thumb" style="width:48px;height:48px;cursor:zoom-in" data-refund-qr="${r.id}" alt="收款码">` : ''}
         </div></td>

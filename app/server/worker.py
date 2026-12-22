@@ -593,6 +593,7 @@ def _cleanup_loop() -> None:
             log.warning("heartbeat loop failed", exc_info=True)
         try:
             plans.sweep_expired()
+            plans.expire_mixed_orders()
             grants.expire_stale()
         except Exception:
             log.warning("plan sweep failed", exc_info=True)

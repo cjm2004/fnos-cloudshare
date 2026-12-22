@@ -280,6 +280,7 @@ CREATE TABLE IF NOT EXISTS orders (
     quantity INTEGER NOT NULL DEFAULT 1,
     amount_cents INTEGER NOT NULL DEFAULT 0,
     channel TEXT NOT NULL DEFAULT 'manual',
+    balance_applied_cents INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     trade_no TEXT NOT NULL DEFAULT '',
     code_url TEXT NOT NULL DEFAULT '',
@@ -601,7 +602,8 @@ def init(admin_username: str | None = None, admin_hash: str | None = None) -> No
         if "speed_bps" not in dl_cols:
             conn.execute("ALTER TABLE download_logs ADD COLUMN speed_bps INTEGER NOT NULL DEFAULT 0")
         for table, columns in (
-            ("orders", (("plan_snapshot", "TEXT NOT NULL DEFAULT '{}'"),)),
+            ("orders", (("plan_snapshot", "TEXT NOT NULL DEFAULT '{}'"),
+                        ("balance_applied_cents", "INTEGER NOT NULL DEFAULT 0"))),
             ("user_plans", (("quantity", "INTEGER NOT NULL DEFAULT 1"),)),
             ("refunds", (("payout_confirmed_at", "INTEGER NOT NULL DEFAULT 0"),)),
             ("tickets", (("user_read_reply_id", "INTEGER NOT NULL DEFAULT 0"),)),

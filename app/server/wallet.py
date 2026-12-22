@@ -59,6 +59,7 @@ def txns(user_id: int, limit: int = 50) -> list[dict[str, Any]]:
             "SELECT * FROM wallet_txns WHERE user_id=? ORDER BY id DESC LIMIT ?",
             (user_id, limit)).fetchall()
     kind_label = {"topup": "充值", "refund": "退款", "purchase": "购买套餐",
+                  "order_hold": "订单余额抵扣", "order_release": "退回订单抵扣余额",
                   "adjust": "管理员调整", "gift": "私信赠送", "voucher": "余额券兑换"}
     return [{
         "id": r["id"], "kind": r["kind"], "kind_label": kind_label.get(r["kind"], r["kind"]),
@@ -133,16 +134,26 @@ def refund_methods(order: dict, settings: dict) -> list[dict[str, Any]]:
         # 扫码转账订单，或在线渠道未配置凭据 → 只能收款码转账
         out.append({"v": "qr", "label": "提交收款码",
                     "desc": "上传收款码，管理员转账给你"})
+    applied = int(order.get('balance_applied_cents') or 0)
+    if applied:
+        for method in out:
+            if method['v'] != 'balance':
+                method['desc'] += f'；余额抵扣 ¥{payments.money(applied)} 仍退至余额'
     return out
 
 
 def refund_json(row, username: str = "") -> dict[str, Any]:
     method = row["refund_method"] if "refund_method" in row.keys() else "balance"
+    total = int(row['amount_cents'] or 0)
+    applied = int(row['balance_applied_cents'] or 0) if 'balance_applied_cents' in row.keys() else 0
+    wallet_part = total if method == 'balance' else applied
     return {
         "id": row["id"], "order_no": row["order_no"], "user_id": row["user_id"],
         "username": username,
         "amount_cents": int(row["amount_cents"] or 0),
         "amount": payments.money(row["amount_cents"]),
+        "wallet_refund_cents": wallet_part, "wallet_refund": payments.money(wallet_part),
+        "external_refund_cents": total - wallet_part, "external_refund": payments.money(total - wallet_part),
         "reason": row["reason"] or "", "status": row["status"],
         "refund_method": method,
         "refund_method_label": REFUND_METHOD_LABEL.get(method, method),
@@ -189,11 +200,12 @@ def request_refund(user_id: int, order_no: str, reason: str,
         rid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         row = conn.execute("SELECT * FROM refunds WHERE id=?", (rid,)).fetchone()
     db.audit("refund.request", f"{order_no} {reason[:60]}", actor_id=user_id)
-    return refund_json(row)
+    return refund_json(dict(row) | {'balance_applied_cents': order['balance_applied_cents']})
 
 
 def list_refunds(user_id: int | None = None, limit: int = 100, pending_only: bool = False) -> list[dict[str, Any]]:
-    sql = ("SELECT r.*, u.username FROM refunds r LEFT JOIN users u ON u.id=r.user_id ")
+    sql = ("SELECT r.*, u.username, o.balance_applied_cents FROM refunds r "
+           "LEFT JOIN users u ON u.id=r.user_id LEFT JOIN orders o ON o.order_no=r.order_no ")
     where, args = [], []
     if user_id is not None:
         where.append("r.user_id=?")
@@ -244,14 +256,17 @@ def handle_refund(refund_id: int, approve: bool, note: str, actor_id: int, *,
                 status = 'awaiting_payout'
             else:
                 plans.revoke_order(row['user_id'], row['order_no'], conn=conn)
-                if method == 'balance' and row['amount_cents']:
-                    credit(row['user_id'], row['amount_cents'], 'refund',
+                wallet_part = row['amount_cents'] if method == 'balance' else order['balance_applied_cents']
+                if wallet_part:
+                    credit(row['user_id'], wallet_part, 'refund',
                            note=f"订单 {row['order_no']} 退款", ref=row['order_no'], conn=conn)
                 conn.execute("UPDATE orders SET status='refunded' WHERE order_no=?", (row['order_no'],))
                 status, payout_at = 'approved', now
         conn.execute('UPDATE refunds SET status=?,admin_note=?,handled_at=?,handled_by=?,payout_confirmed_at=? '
                      'WHERE id=?', (status, str(note or row['admin_note'] or '')[:200], now, actor_id,
                                     payout_at, refund_id))
-        result = refund_json(conn.execute('SELECT * FROM refunds WHERE id=?', (refund_id,)).fetchone())
+        result = refund_json(conn.execute(
+            'SELECT r.*, o.balance_applied_cents FROM refunds r LEFT JOIN orders o '
+            'ON o.order_no=r.order_no WHERE r.id=?', (refund_id,)).fetchone())
     db.audit('refund.' + status, row['order_no'], actor_id=actor_id)
     return result
