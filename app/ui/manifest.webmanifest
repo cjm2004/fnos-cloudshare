@@ -1,7 +1,7 @@
 {
   "name": "云盘共享",
   "short_name": "云盘共享",
-  "description": "把夸克、百度网盘和 WebDAV 变成家人朋友都能用的私人网盘",
+  "description": "夸克、百度、123 云盘分享链接下载站，登录本站即可提交分享链接并下载",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#070b14",

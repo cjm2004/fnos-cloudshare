@@ -406,20 +406,20 @@ function renderSetup() {
     <div class="auth-wrap">
       <div class="auth-hero">
         <div class="auth-brand"><div class="auth-mark">${LOGO_SVG}</div>
-          <div><div class="auth-name">云盘共享</div><div class="auth-tag">CLOUDSHARE · 私人共享网盘</div></div>
+          <div><div class="auth-name">云盘共享</div><div class="auth-tag">CLOUDSHARE · 分享链接下载站</div></div>
         </div>
         <div class="auth-hero-main">
           <span class="auth-kicker">${icon('sparkle')} 首次安装</span>
-          <h1 class="auth-title">把会员网盘<br><span class="grad">变成全家的网盘</span></h1>
-          <p class="auth-copy">管理员完成初始化后，家人和朋友只需一个网页账号，就能提交分享链接、从服务器下载，不再需要登录你的网盘账号。</p>
+          <h1 class="auth-title">搭建你的<br><span class="grad">分享链接下载站</span></h1>
+          <p class="auth-copy">设置管理员账号并接入夸克 / 百度 / 123 云盘账号后，用户即可登录本站提交分享链接；本站会完成下载并缓存，用户再从网页取回。</p>
           <div class="auth-features">
-            ${authFeature('cloud', '一次部署，多人使用', '配额、限速、网盘类型按用户独立控制')}
-            ${authFeature('shield', '账号隔离', '所有云盘下载都从服务器发起，家人只访问你的服务器')}
-            ${authFeature('download', '先存服务器再下载', '支持断点续传、打包下载与到期自动清理')}
-            ${authFeature('qr', '扫码接入', '夸克 / 百度扫码登录，WebDAV 账号密码直连')}
+            ${authFeature('cloud', '多网盘接入', '夸克 / 百度 / 123 / WebDAV，一次配置')}
+            ${authFeature('shield', '用户与权限', '注册、邀请码、配额、限速按用户控制')}
+            ${authFeature('download', '后台下载与缓存', '支持断点续传、打包下载与到期清理')}
+            ${authFeature('qr', '多种接入方式', '夸克 / 百度支持扫码或 Cookie')}
           </div>
         </div>
-        <div class="auth-hero-foot"><span>fnOS 原生应用</span><span class="dot-sep"></span><span>数据保存在本机</span><span class="dot-sep"></span><span>v${esc(state.site?.version || '1.0.0')}</span></div>
+        <div class="auth-hero-foot"><span>管理员设置</span><span class="dot-sep"></span><span>支持夸克 / 百度 / 123 云盘</span></div>
       </div>
       <div class="auth-panel">
         <div class="auth-mobile-brand"><div class="auth-mark">${LOGO_SVG}</div><div><div class="auth-name">云盘共享</div><div class="auth-tag">CLOUDSHARE</div></div></div>
@@ -481,20 +481,20 @@ function renderAuth(mode = state.authMode) {
     <div class="auth-wrap">
       <div class="auth-hero">
         <div class="auth-brand"><div class="auth-mark">${LOGO_SVG}</div>
-          <div><div class="auth-name">${esc(site.site_name || '云盘共享')}</div><div class="auth-tag">CLOUDSHARE · 私人共享网盘</div></div>
+          <div><div class="auth-name">${esc(site.site_name || '云盘共享')}</div><div class="auth-tag">CLOUDSHARE · 分享链接下载站</div></div>
         </div>
         <div class="auth-hero-main">
-          <span class="auth-kicker">${icon('sparkle')} 为家人朋友准备的私人网盘</span>
-          <h1 class="auth-title">你买会员，<br><span class="grad">全家一起用</span></h1>
-          <p class="auth-copy">把夸克、百度网盘和 WebDAV 里的分享链接交给服务器。服务器先转存、下载到本机，再从网页把文件交给家人——不用登录你的账号，也没有多地下载的风险。</p>
+          <span class="auth-kicker">${icon('sparkle')} 夸克 / 百度 / 123 云盘</span>
+          <h1 class="auth-title">网盘分享资源<br><span class="grad">一站下载</span></h1>
+          <p class="auth-copy">登录本站，粘贴夸克、百度或 123 云盘的分享链接，本站服务器帮你下载好，再从网页直接取回。无需登录你的网盘账号，也不用安装额外软件。</p>
           <div class="auth-features">
-            ${authFeature('link', '粘贴分享链接', '夸克 / 百度链接自动识别，支持提取码')}
-            ${authFeature('shield', '本机代理下载', '只从服务器的一个出口访问网盘')}
-            ${authFeature('speed', '按人限速限量', '管理员可为每位用户设置配额与速度')}
-            ${authFeature('archive', '网页直接取回', '断点续传、目录打包、到期自动清理')}
+            ${authFeature('link', '粘贴分享链接', '夸克 / 百度 / 123 自动识别，支持提取码')}
+            ${authFeature('cloud', '不用网盘账号', '本站统一接入，登录本站即可使用')}
+            ${authFeature('download', '网页直接取回', '单文件下载、多文件打包 ZIP')}
+            ${authFeature('archive', '进度与额度', '任务进度、缓存时间、余额与套餐')}
           </div>
         </div>
-        <div class="auth-hero-foot"><span>数据保存在你的服务器</span><span class="dot-sep"></span><span>不经过第三方服务器</span><span class="dot-sep"></span><span>v${esc(site.version || '1.0.0')}</span></div>
+        <div class="auth-hero-foot"><span>支持手机与电脑访问</span><span class="dot-sep"></span><span>已接入夸克 / 百度 / 123 云盘</span></div>
       </div>
       <div class="auth-panel">
         <div class="auth-mobile-brand"><div class="auth-mark">${LOGO_SVG}</div><div><div class="auth-name">${esc(site.site_name || '云盘共享')}</div><div class="auth-tag">CLOUDSHARE</div></div></div>
@@ -506,7 +506,7 @@ function renderAuth(mode = state.authMode) {
           </div>` : ''}
           <div class="auth-card-head">
             <div class="auth-card-title">${mode === 'register' ? '创建账号' : '欢迎回来'}</div>
-            <div class="auth-card-sub">${mode === 'register' ? (site.register_mode === 'open' ? '本站已开放注册，填写邀请码可获得预设额度。' : '请输入管理员提供的邀请码。') : `登录 ${esc(site.site_name || '云盘共享')}，继续使用你的私人网盘。`}</div>
+            <div class="auth-card-sub">${mode === 'register' ? (site.register_mode === 'open' ? '本站已开放注册，填写邀请码可获得预设额度。' : '请输入管理员提供的邀请码。') : `登录 ${esc(site.site_name || '云盘共享')}，继续下载你的网盘分享资源。`}</div>
           </div>
           <form class="auth-form" id="auth-form">
             ${mode === 'register' ? `<section class="register-legal" aria-label="注册条款"><div id="register-legal-status" role="status">正在加载注册条款…</div><button class="btn btn-sm" type="button" id="register-legal-retry" hidden>重新加载条款</button><div id="register-legal-controls" hidden></div></section>` : ''}
@@ -2541,7 +2541,7 @@ async function renderAdminInvites() {
   }
   if (seq !== state.renderSeq) return;
   $('#view').innerHTML = `
-    ${adminHead('INVITES', '邀请码', '把邀请码发给家人朋友，注册时会自动套用预设的配额与限速。', '')}
+    ${adminHead('INVITES', '邀请码', '把邀请码发给用户，注册时会自动套用预设的配额与限速。', '')}
     <div class="card card-pad rise rise-2">
       <div class="section-title" style="margin-bottom:14px">${icon('plus')}生成邀请码</div>
       <div class="grid g3" style="gap:12px">
@@ -2567,7 +2567,7 @@ async function renderAdminInvites() {
       <div class="row-between mt12 tiny muted"><span>已用 ${i.used}/${i.max_uses}</span><span>${i.expires_at ? `${fmtDate(i.expires_at, true)} 到期` : '长期有效'}</span></div>
       <div class="row-between mt8"><span class="badge ${i.expired || i.used >= i.max_uses ? 'badge-rose' : 'badge-green'}">${i.expired ? '已过期' : i.used >= i.max_uses ? '已用完' : '可用'}</span>
         <button class="btn btn-ghost btn-sm" data-invite-delete="${esc(i.code)}">${icon('trash')}</button></div>
-    </div>`).join('')}</div>` : `<div class="card">${emptyState('ticket', '还没有邀请码', '生成一个邀请码发给家人朋友吧。')}</div>`}`;
+    </div>`).join('')}</div>` : `<div class="card">${emptyState('ticket', '还没有邀请码', '生成一个邀请码发给用户吧。')}</div>`}`;
 }
 
 async function createInvite() {
